@@ -89,9 +89,11 @@ await check('header width, beside a 15px scrollbar: the inset follows the body\'
   && eq(o.aligned.header, [0, 1455]) && eq(o.aligned.child, [359.5, 1095.5]) && eq(o.aligned.text, [359.5, 1095.5]) && eq(o.aligned.bleed, [343.5, 1111.5])
   && eq(o.measure.header, [343.5, 1111.5]) && eq(o.measure.child, [359.5, 1095.5]) && eq(o.measure.bleed, [343.5, 1111.5]));
 
-// An :aside beside main. 16rem + 48rem = 1024px, centred in 1470: the block is 223..1247, the
-// aside's column 223..479 (its content 16px in, 239..463), main 479..1247 and its text 495..1231;
-// the nav, the footer and a header held to the column follow the block. From 48em = 768px.
+// An :aside beside main from 48em = 768px: the aside against the window's inline-start edge, its
+// 16rem column 0..256 (its content 16px in, 16..240), main centred at its 48rem in the rest,
+// 256..1470: (1214 - 768) / 2 = 223 in, so 479..1247 and its text 495..1231. The nav, identity,
+// footer and a header held to the column line up with main, and an aligned header's content
+// with main's text. The aside's content starts where main's text does, a gap down.
 const sides = async (path, width, fontSize = null) => {
   const c = await browser.newContext({ viewport: { width, height: 700 } });
   await c.addInitScript(`window.__csp=[];document.addEventListener("securitypolicyviolation",e=>window.__csp.push(e.violatedDirective));`);
@@ -106,31 +108,36 @@ const sides = async (path, width, fontSize = null) => {
       header: B('header.wb-header'), hchild: B('#hw-child'), nav: B('nav.wb-nav'), identity: B('.wb-identity'), footer: B('footer.wb-footer'),
       root: getComputedStyle(document.documentElement).fontSize,
       overflow: (e => e ? e.scrollWidth - e.clientWidth : null)(document.querySelector('#hw-text')),
-      asideV: T('aside.wb-aside'), mainV: T('main.wb-main'), csp: window.__csp };
+      asideV: T('aside.wb-aside'), mainV: T('main.wb-main'), childV: T('#as-child'), inner: ['aside.wb-aside', 'main.wb-main'].map(q => { const e = document.querySelector(q); return e ? e.getBoundingClientRect().top + parseFloat(getComputedStyle(e).paddingTop) : null; }), csp: window.__csp };
   });
   await c.close(); return seen;
 };
 const beside = (s) => s.asideV[0] === s.mainV[0];
+// The aside's content box and main's each a gap (16px, or the host's) below the columns' top, the
+// aside's content starting there.
+const level = (s, gap = 16) => s.inner[0] === s.asideV[0] + gap && s.inner[1] === s.mainV[0] + gap && s.childV[0] === s.inner[0];
 const stacked = (s) => s.asideV[1] <= s.mainV[0];
-await check('aside at 1470, header aligned: aside 223..479 beside main 479..1247, the header\'s content, nav and footer on the block', () => sides('/as/aligned', 1470),
-  s => s.cw === 1470 && s.csp.length === 0 && s.dir === 'ltr' && beside(s) && eq(s.columns, [223, 1247]) && eq(s.aside, [223, 479]) && eq(s.child, [239, 463])
-    && eq(s.main, [479, 1247]) && eq(s.text, [495, 1231]) && eq(s.header, [0, 1470]) && eq(s.hchild, [239, 1231]) && eq(s.nav, [223, 1247]) && eq(s.identity, [223, 1247]) && eq(s.footer, [223, 1247]));
+await check('aside at 1470, header aligned: the aside 0..256 at the window\'s edge, main centred in the rest 479..1247, nav and footer with main, the header\'s content on main\'s text, the aside\'s content level with main\'s', () => sides('/as/aligned', 1470),
+  s => s.cw === 1470 && s.csp.length === 0 && s.dir === 'ltr' && beside(s) && level(s) && eq(s.columns, [0, 1470]) && eq(s.aside, [0, 256]) && eq(s.child, [16, 240])
+    && eq(s.main, [479, 1247]) && eq(s.text, [495, 1231]) && eq(s.header, [0, 1470]) && eq(s.hchild, [495, 1231]) && eq(s.nav, [479, 1247]) && eq(s.identity, [479, 1247]) && eq(s.footer, [479, 1247]));
 await check('no aside at 1470: the nav, identity and footer keep main\'s 48rem column, 351..1119', () => sides('/as/aligned/none', 1470),
   s => s.cw === 1470 && s.csp.length === 0 && s.columns === null && s.aside === null && eq(s.main, [351, 1119]) && eq(s.nav, [351, 1119]) && eq(s.identity, [351, 1119]) && eq(s.footer, [351, 1119]) && eq(s.hchild, [367, 1103]));
-await check('aside at 1470, header held to the column: the header is the block, 223..1247', () => sides('/as/measure', 1470),
-  s => s.cw === 1470 && s.csp.length === 0 && beside(s) && eq(s.header, [223, 1247]) && eq(s.hchild, [239, 1231]) && eq(s.aside, [223, 479]) && eq(s.main, [479, 1247]));
-await check('aside right to left at 1470: the aside at the inline start, 991..1247, main 223..991', () => sides('/as/aligned/rtl', 1470),
-  s => s.cw === 1470 && s.csp.length === 0 && s.dir === 'rtl' && beside(s) && eq(s.aside, [991, 1247]) && eq(s.child, [1007, 1231]) && eq(s.main, [223, 991]) && eq(s.text, [239, 975]));
-// /hw-theme.css: --wb-gap 24px, --wb-measure 40rem = 640px and --wb-aside 12rem = 192px, so the block
-// is 192 + 640 = 832, 319..1151.
-await check('aside under a host\'s own gap, measure and aside width: the block, its columns and insets follow them', () => sides('/as/aligned/themed', 1470),
-  s => s.cw === 1470 && s.csp.length === 0 && beside(s) && eq(s.columns, [319, 1151]) && eq(s.aside, [319, 511]) && eq(s.child, [343, 487]) && eq(s.main, [511, 1151]) && eq(s.text, [535, 1127]) && eq(s.hchild, [343, 1127])
-    && eq(s.nav, [319, 1151]) && eq(s.identity, [319, 1151]) && eq(s.footer, [319, 1151]));
-// A 15px scrollbar: the body is 1455 wide, the block 215.5..1239.5.
-await check('aside beside a 15px scrollbar: the block centres in the body\'s width, not the viewport\'s', () => sides('/as/aligned/tall', 1470),
-  s => s.cw === 1455 && s.csp.length === 0 && beside(s) && eq(s.aside, [215.5, 471.5]) && eq(s.main, [471.5, 1239.5]) && eq(s.text, [487.5, 1223.5]) && eq(s.hchild, [231.5, 1223.5]));
-await check('aside at its breakpoint: at 768 beside main (0..256, 256..768), at 767 above it', async () => ({ at768: await sides('/as/aligned', 768), at767: await sides('/as/aligned', 767) }),
+await check('aside at 1470, header held to the column: the header lines up with main, 479..1247', () => sides('/as/measure', 1470),
+  s => s.cw === 1470 && s.csp.length === 0 && beside(s) && eq(s.header, [479, 1247]) && eq(s.hchild, [495, 1231]) && eq(s.aside, [0, 256]) && eq(s.main, [479, 1247]));
+await check('aside right to left at 1470: the aside at the inline start, the window\'s right edge 1214..1470, main centred in the rest 223..991', () => sides('/as/aligned/rtl', 1470),
+  s => s.cw === 1470 && s.csp.length === 0 && s.dir === 'rtl' && beside(s) && level(s) && eq(s.aside, [1214, 1470]) && eq(s.child, [1230, 1454]) && eq(s.main, [223, 991]) && eq(s.text, [239, 975])
+    && eq(s.nav, [223, 991]) && eq(s.footer, [223, 991]) && eq(s.hchild, [239, 975]));
+// /hw-theme.css: --wb-gap 24px, --wb-measure 40rem = 640px and --wb-aside 12rem = 192px: the aside
+// 0..192, main centred in 192..1470 at 640, (1278 - 640) / 2 = 319 in, 511..1151.
+await check('aside under a host\'s own gap, measure and aside width: its column, main and the insets follow them', () => sides('/as/aligned/themed', 1470),
+  s => s.cw === 1470 && s.csp.length === 0 && beside(s) && level(s, 24) && eq(s.columns, [0, 1470]) && eq(s.aside, [0, 192]) && eq(s.child, [24, 168]) && eq(s.main, [511, 1151]) && eq(s.text, [535, 1127]) && eq(s.hchild, [535, 1127])
+    && eq(s.nav, [511, 1151]) && eq(s.identity, [511, 1151]) && eq(s.footer, [511, 1151]));
+// A 15px scrollbar: the body is 1455 wide, main centred in 256..1455, (1199 - 768) / 2 = 215.5 in.
+await check('aside beside a 15px scrollbar: main centres in the body\'s width, not the viewport\'s', () => sides('/as/aligned/tall', 1470),
+  s => s.cw === 1455 && s.csp.length === 0 && beside(s) && eq(s.aside, [0, 256]) && eq(s.main, [471.5, 1239.5]) && eq(s.text, [487.5, 1223.5]) && eq(s.hchild, [487.5, 1223.5]) && eq(s.footer, [471.5, 1239.5]));
+await check('aside at its breakpoint: at 768 beside main (0..256, 256..768), the nav, footer and aligned header\'s content with main, at 767 above it', async () => ({ at768: await sides('/as/aligned', 768), at767: await sides('/as/aligned', 767) }),
   o => o.at768.cw === 768 && beside(o.at768) && eq(o.at768.aside, [0, 256]) && eq(o.at768.main, [256, 768]) && eq(o.at768.text, [272, 752])
+    && eq(o.at768.nav, [256, 768]) && eq(o.at768.footer, [256, 768]) && eq(o.at768.hchild, [272, 752])
     && o.at767.cw === 767 && stacked(o.at767) && eq(o.at767.aside, [0, 767]) && eq(o.at767.main, [0, 767]) && o.at767.csp.length === 0 && o.at768.csp.length === 0);
 await check('aside beside a word wider than main\'s column: at 768 main keeps 256..768, the word overflows it, never the grid', () => sides('/as/aligned/long', 768),
   s => s.cw === 768 && s.csp.length === 0 && beside(s) && eq(s.aside, [0, 256]) && s.overflow > 0 && eq(s.main, [256, 768]));

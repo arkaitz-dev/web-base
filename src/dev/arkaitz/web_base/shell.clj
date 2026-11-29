@@ -5,9 +5,11 @@
   default, spans the window; `:aligned` spans it with its content where `<main>`'s text
   starts and ends, never nearer the edge than `--wb-gap`; `:measure` is the column the rest
   of the page keeps.
-  `:aside` (since 0.27.0) stands beside `<main>`, at its inline start from 48em up and above
-  it below: both in one block `--wb-aside` (16rem) plus `--wb-measure` wide, which the nav,
-  identity, footer and a header held to the column follow. It is outside `<main>`, so a
+  `:aside` (since 0.27.0) stands beside `<main>` from 48em up, `--wb-aside` (16rem) wide
+  against the window's inline-start edge, its content a gap down as `<main>`'s is, with
+  `<main>` centred at its measure in the room left; below 48em it sits above `<main>`. The
+  nav, identity, footer and a header held to the column line up with `<main>`, and an
+  `:aligned` header's content with its text. It is outside `<main>`, so a
   `wb/link` swap keeps it, and /wb/nav.js marks its current link when the links sit in a
   `data-wb-nav` element. It belongs to the layout, as the nav does: a swap keeps the aside of
   the page it leaves, so pages that do not share one are linked with a plain `<a>`.

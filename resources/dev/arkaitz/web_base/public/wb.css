@@ -40,20 +40,23 @@ body {
 .wb-header--aligned { padding-inline: max(var(--wb-gap), calc((100% - var(--wb-measure)) / 2 + var(--wb-gap))); }
 .wb-header--measure { max-width: var(--wb-measure); margin-inline: auto; }
 
-/* An aside and main stand side by side from 48em, one block as wide as both columns, centred;
- * below, the aside sits above main. The blocks held to the column follow the wider block. */
-.wb-columns { max-width: calc(var(--wb-aside) + var(--wb-measure)); margin-inline: auto; }
+/* An aside and main stand side by side from 48em: the aside against the window's inline-start
+ * edge, main centred in the room left beside it, at its measure. Below, the aside sits above
+ * main. The blocks held to main's column line up with it. */
 .wb-aside { padding-inline: var(--wb-gap); }
-body:has(> .wb-columns) > :is(.wb-nav, .wb-identity, .wb-footer, .wb-header--measure) {
-  max-width: calc(var(--wb-aside) + var(--wb-measure));
-}
-body:has(> .wb-columns) > .wb-header--aligned {
-  padding-inline: max(var(--wb-gap), calc((100% - var(--wb-aside) - var(--wb-measure)) / 2 + var(--wb-gap)));
-}
 @media (min-width: 48em) {
-  .wb-columns { display: grid; grid-template-columns: var(--wb-aside) minmax(0, var(--wb-measure)); }
-  /* A grid item with auto margins shrinks to its content: main fills its column instead. */
-  .wb-columns > .wb-main { margin-inline: 0; }
+  .wb-columns { display: grid; grid-template-columns: var(--wb-aside) minmax(0, 1fr); }
+  .wb-aside { padding-block: var(--wb-gap); }
+  /* A grid item with auto margins shrinks to its content: main is as wide as its column allows. */
+  .wb-columns > .wb-main { inline-size: 100%; }
+  body:has(> .wb-columns) > :is(.wb-nav, .wb-identity, .wb-footer, .wb-header--measure) {
+    margin-inline: calc(var(--wb-aside) + max(0px, (100% - var(--wb-aside) - var(--wb-measure)) / 2)) auto;
+  }
+  /* An aligned header's content stands where main's text does: past the aside, then centred. */
+  body:has(> .wb-columns) > .wb-header--aligned {
+    padding-inline: calc(var(--wb-aside) + max(0px, (100% - var(--wb-aside) - var(--wb-measure)) / 2) + var(--wb-gap))
+      calc(max(0px, (100% - var(--wb-aside) - var(--wb-measure)) / 2) + var(--wb-gap));
+  }
 }
 
 .wb-nav {

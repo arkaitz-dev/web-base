@@ -29,11 +29,12 @@ from the column to those edges. `:header-width :measure` gives back the column.
   window's) and `:measure` (the column's); under `:aligned` it reaches the column's edges, or
   the window's where the window is narrower than the column.
 
-- `shell/page` takes `:aside`, a column beside `<main>`: at `<main>`'s inline start from
-  48em up, above it below, both one centred block `--wb-aside` (a new property, 16rem) plus
-  `--wb-measure` wide. With an aside on the page the nav, the identity, the footer and a
-  `:measure` header take the block's width, and an `:aligned` header's content starts where
-  it does; a page without one is unchanged, byte for byte. Outside `<main>`, a `wb/link` swap
+- `shell/page` takes `:aside`, a column beside `<main>` from 48em up: `--wb-aside` (a new
+  property, 16rem) wide against the window's inline-start edge, its content a gap down as
+  `<main>`'s is, with `<main>` centred at its measure in the room left; above `<main>` below
+  48em. With an aside on the page the nav, the identity, the footer and a `:measure` header
+  line up with `<main>`, and an `:aligned` header's content with its text; a page without one
+  is unchanged, byte for byte. Outside `<main>`, a `wb/link` swap
   keeps it, and `/wb/nav.js` marks its current link in a `data-wb-nav` element. Nothing in
   it is sticky: a menu that stays in view is the plugin's that draws it, which knows a
   sticky header above it.

@@ -89,6 +89,85 @@ await check('header width, beside a 15px scrollbar: the inset follows the body\'
   && eq(o.aligned.header, [0, 1455]) && eq(o.aligned.child, [359.5, 1095.5]) && eq(o.aligned.text, [359.5, 1095.5]) && eq(o.aligned.bleed, [343.5, 1111.5])
   && eq(o.measure.header, [343.5, 1111.5]) && eq(o.measure.child, [359.5, 1095.5]) && eq(o.measure.bleed, [343.5, 1111.5]));
 
+// An :aside beside main. 16rem + 48rem = 1024px, centred in 1470: the block is 223..1247, the
+// aside's column 223..479 (its content 16px in, 239..463), main 479..1247 and its text 495..1231;
+// the nav, the footer and a header held to the column follow the block. From 48em = 768px.
+const sides = async (path, width, fontSize = null) => {
+  const c = await browser.newContext({ viewport: { width, height: 700 } });
+  await c.addInitScript(`window.__csp=[];document.addEventListener("securitypolicyviolation",e=>window.__csp.push(e.violatedDirective));`);
+  const q = await c.newPage();
+  if (fontSize) await (await c.newCDPSession(q)).send('Page.setFontSizes', { fontSizes: { standard: fontSize } });
+  await q.goto(base + path);
+  const seen = await q.evaluate(() => {
+    const B = (s) => { const e = document.querySelector(s); if (!e) return null; const r = e.getBoundingClientRect(); return [r.left, r.right]; };
+    const T = (s) => { const e = document.querySelector(s); if (!e) return null; const r = e.getBoundingClientRect(); return [r.top, r.bottom]; };
+    return { cw: document.documentElement.clientWidth, sw: document.documentElement.scrollWidth, dir: getComputedStyle(document.documentElement).direction,
+      columns: B('.wb-columns'), aside: B('aside.wb-aside'), child: B('#as-child'), main: B('main.wb-main'), text: B('#hw-text'),
+      header: B('header.wb-header'), hchild: B('#hw-child'), nav: B('nav.wb-nav'), identity: B('.wb-identity'), footer: B('footer.wb-footer'),
+      root: getComputedStyle(document.documentElement).fontSize,
+      overflow: (e => e ? e.scrollWidth - e.clientWidth : null)(document.querySelector('#hw-text')),
+      asideV: T('aside.wb-aside'), mainV: T('main.wb-main'), csp: window.__csp };
+  });
+  await c.close(); return seen;
+};
+const beside = (s) => s.asideV[0] === s.mainV[0];
+const stacked = (s) => s.asideV[1] <= s.mainV[0];
+await check('aside at 1470, header aligned: aside 223..479 beside main 479..1247, the header\'s content, nav and footer on the block', () => sides('/as/aligned', 1470),
+  s => s.cw === 1470 && s.csp.length === 0 && s.dir === 'ltr' && beside(s) && eq(s.columns, [223, 1247]) && eq(s.aside, [223, 479]) && eq(s.child, [239, 463])
+    && eq(s.main, [479, 1247]) && eq(s.text, [495, 1231]) && eq(s.header, [0, 1470]) && eq(s.hchild, [239, 1231]) && eq(s.nav, [223, 1247]) && eq(s.identity, [223, 1247]) && eq(s.footer, [223, 1247]));
+await check('no aside at 1470: the nav, identity and footer keep main\'s 48rem column, 351..1119', () => sides('/as/aligned/none', 1470),
+  s => s.cw === 1470 && s.csp.length === 0 && s.columns === null && s.aside === null && eq(s.main, [351, 1119]) && eq(s.nav, [351, 1119]) && eq(s.identity, [351, 1119]) && eq(s.footer, [351, 1119]) && eq(s.hchild, [367, 1103]));
+await check('aside at 1470, header held to the column: the header is the block, 223..1247', () => sides('/as/measure', 1470),
+  s => s.cw === 1470 && s.csp.length === 0 && beside(s) && eq(s.header, [223, 1247]) && eq(s.hchild, [239, 1231]) && eq(s.aside, [223, 479]) && eq(s.main, [479, 1247]));
+await check('aside right to left at 1470: the aside at the inline start, 991..1247, main 223..991', () => sides('/as/aligned/rtl', 1470),
+  s => s.cw === 1470 && s.csp.length === 0 && s.dir === 'rtl' && beside(s) && eq(s.aside, [991, 1247]) && eq(s.child, [1007, 1231]) && eq(s.main, [223, 991]) && eq(s.text, [239, 975]));
+// /hw-theme.css: --wb-gap 24px, --wb-measure 40rem = 640px and --wb-aside 12rem = 192px, so the block
+// is 192 + 640 = 832, 319..1151.
+await check('aside under a host\'s own gap, measure and aside width: the block, its columns and insets follow them', () => sides('/as/aligned/themed', 1470),
+  s => s.cw === 1470 && s.csp.length === 0 && beside(s) && eq(s.columns, [319, 1151]) && eq(s.aside, [319, 511]) && eq(s.child, [343, 487]) && eq(s.main, [511, 1151]) && eq(s.text, [535, 1127]) && eq(s.hchild, [343, 1127])
+    && eq(s.nav, [319, 1151]) && eq(s.identity, [319, 1151]) && eq(s.footer, [319, 1151]));
+// A 15px scrollbar: the body is 1455 wide, the block 215.5..1239.5.
+await check('aside beside a 15px scrollbar: the block centres in the body\'s width, not the viewport\'s', () => sides('/as/aligned/tall', 1470),
+  s => s.cw === 1455 && s.csp.length === 0 && beside(s) && eq(s.aside, [215.5, 471.5]) && eq(s.main, [471.5, 1239.5]) && eq(s.text, [487.5, 1223.5]) && eq(s.hchild, [231.5, 1223.5]));
+await check('aside at its breakpoint: at 768 beside main (0..256, 256..768), at 767 above it', async () => ({ at768: await sides('/as/aligned', 768), at767: await sides('/as/aligned', 767) }),
+  o => o.at768.cw === 768 && beside(o.at768) && eq(o.at768.aside, [0, 256]) && eq(o.at768.main, [256, 768]) && eq(o.at768.text, [272, 752])
+    && o.at767.cw === 767 && stacked(o.at767) && eq(o.at767.aside, [0, 767]) && eq(o.at767.main, [0, 767]) && o.at767.csp.length === 0 && o.at768.csp.length === 0);
+await check('aside beside a word wider than main\'s column: at 768 main keeps 256..768, the word overflows it, never the grid', () => sides('/as/aligned/long', 768),
+  s => s.cw === 768 && s.csp.length === 0 && beside(s) && eq(s.aside, [0, 256]) && s.overflow > 0 && eq(s.main, [256, 768]));
+// 48em follows the user's default font size where 768px would not: at 20px it is 960px and the
+// aside's 16rem column 320px. Chromium takes the size through CDP; WebKit has no such knob, so
+// there the check holds the breakpoint at the engine's own 16px default only.
+await check('aside breakpoint in em: at the user\'s default font size (20 where the engine lets it be set, else its 16), 48em - 1px above main, 48em beside it, the aside 16rem', async () => {
+  const knob = engine === 'chromium' ? 20 : null, px = (knob || 16) * 48;
+  return { knob, px, at: await sides('/as/aligned', px, knob), below: await sides('/as/aligned', px - 1, knob) };
+}, o => {
+  const size = o.knob || 16;
+  return o.at.root === size + 'px' && o.below.root === size + 'px' && beside(o.at) && eq(o.at.aside, [0, 16 * size]) && eq(o.at.main, [16 * size, o.px])
+    && stacked(o.below) && o.at.csp.length === 0 && o.below.csp.length === 0;
+});
+await check('aside at 360: above main, both the window with a 16px inset, nothing wider than the window', () => sides('/as/aligned', 360),
+  s => s.cw === 360 && s.sw === 360 && s.csp.length === 0 && stacked(s) && eq(s.aside, [0, 360]) && eq(s.child, [16, 344]) && eq(s.main, [0, 360]) && eq(s.text, [16, 344]));
+await check('aside kept across swaps: a link in it and one in <main> swap <main> only, the same aside node stays, its current link follows, no reload', async () => {
+  const c = await browser.newContext();
+  await c.addInitScript(`window.__csp=[];document.addEventListener("securitypolicyviolation",e=>window.__csp.push(e.violatedDirective));`);
+  const q = await c.newPage(); const errs = []; q.on('pageerror', e => errs.push(String(e)));
+  const state = () => q.evaluate(() => ({ same: document.querySelector('aside.wb-aside') === window.__aside, mark: window.__aside?.__mark, loaded: window.__loaded,
+    current: ['as-a', 'as-b', 'as-c'].filter(id => document.getElementById(id).getAttribute('aria-current') === 'page'),
+    asides: document.querySelectorAll('aside.wb-aside').length, mains: document.querySelectorAll('main').length, inMain: !!document.querySelector('main aside'),
+    label: document.getElementById('label')?.textContent, focus: document.activeElement?.matches('.wb-columns > main.wb-main'), csp: window.__csp }));
+  await q.goto(base + '/side/a');
+  await q.evaluate(() => { window.__loaded = 1; window.__aside = document.querySelector('aside.wb-aside'); window.__aside.__mark = 7; });
+  const before = await state();
+  await q.locator('#as-b').click(); await q.waitForFunction(() => location.pathname === '/side/b'); await q.waitForTimeout(150);
+  const fromAside = await state();
+  await q.locator('#main-c').click(); await q.waitForFunction(() => location.pathname === '/side/c'); await q.waitForTimeout(150);
+  const fromMain = await state();
+  await c.close(); return { before, fromAside, fromMain, errs };
+}, o => {
+  const ok = (s, cur, label) => s.same && s.mark === 7 && s.loaded === 1 && s.current.length === 1 && s.current[0] === cur && s.asides === 1 && s.mains === 1 && !s.inMain && s.label === label && s.csp.length === 0;
+  return o.before.current.join() === 'as-a' && o.before.same && ok(o.fromAside, 'as-b', 'page b') && o.fromAside.focus && ok(o.fromMain, 'as-c', 'page c') && o.fromMain.focus && o.errs.length === 0;
+});
+
 // The user's default font size. Chromium takes it through CDP (Page.setFontSizes, measured to
 // take whether called before or after the load); WebKit has no such knob, so there the check
 // holds the body at the engine's own default only, and the user-default half is Chromium's.

@@ -58,6 +58,38 @@
                 (catch clojure.lang.ExceptionInfo e [(ex-message e) (ex-data e)])))
         (str (pr-str v) (if (:header slots) " with a header" " with no header")))))
 
+(def ^:private COLUMNS-EMPTY-MAIN "<main class=\"wb-main\" tabindex=\"-1\"></main></div>")
+
+(deftest aside-slot-wraps-aside-and-main-in-columns--between-identity-and-footer--escaped
+  ;; Outside <main>, so a wb/link swap (main only) keeps it; before main, so the grid puts
+  ;; it at the inline start.
+  (is (= (str "<html>" HEAD-START ASSETS "</head>"
+              "<body><header class=\"wb-header\"><h1>H</h1></header><nav class=\"wb-nav\"><a href=\"/\">n</a></nav>"
+              "<div class=\"wb-identity\"><span>me</span></div>"
+              "<div class=\"wb-columns\"><aside class=\"wb-aside\"><a href=\"/\">a &lt;b&gt;</a></aside>"
+              "<main class=\"wb-main\" tabindex=\"-1\"><p>c</p></main></div>"
+              "<footer class=\"wb-footer\"><small>f</small></footer></body></html>")
+         (html {:header [:h1 "H"] :nav [:a {:href "/"} "n"] :identity [:span "me"] :aside [:a {:href "/"} "a <b>"]
+                :content [:p "c"] :footer [:small "f"]}))
+      "the aside and main in one wrapper after the identity, the aside first, its text escaped"))
+
+(deftest no-aside-is-today's-document-byte-for-byte--and-an-empty-one-is-still-a-column
+  (doseq [v [nil false]]
+    (is (= (str "<html>" SKEL) (html {:aside v})) (str (pr-str v) " is no aside: no wrapper, no empty <aside>")))
+  (is (= (str "<html>" HEAD-START ASSETS "</head><body><div class=\"wb-columns\"><aside class=\"wb-aside\"></aside>" COLUMNS-EMPTY-MAIN "</body></html>")
+         (html {:aside ""}))
+      "an empty string is given, and renders, as an empty :nav does"))
+
+(deftest header-width-with-an-aside-keeps-its-class--and-its-refusal
+  (doseq [[w cls] [[nil "wb-header"] [:full "wb-header"] [:aligned "wb-header wb-header--aligned"] [:measure "wb-header wb-header--measure"]]]
+    (is (= (str "<html>" HEAD-START ASSETS "</head><body><header class=\"" cls "\"><h1>H</h1></header>"
+                "<div class=\"wb-columns\"><aside class=\"wb-aside\">a</aside>" COLUMNS-EMPTY-MAIN "</body></html>")
+           (html {:header [:h1 "H"] :header-width w :aside "a"}))
+        (pr-str w)))
+  (is (= ["web-base: :header-width is one of :full, :aligned or :measure" {:slot :header-width :value :wide}]
+         (try (shell/page {:header [:h1 "H"] :header-width :wide :aside "a"}) ::no-throw
+              (catch clojure.lang.ExceptionInfo e [(ex-message e) (ex-data e)])))))
+
 (deftest head-slot-accepts-a-seq-and-is-appended-last
   (is (= (str "<html>" HEAD-START ASSETS "<meta name=\"a\"><link href=\"/i\" rel=\"icon\"></head><body><main class=\"wb-main\" tabindex=\"-1\"></main></body></html>")
          (html {:head (list [:meta {:name "a"}] [:link {:rel "icon" :href "/i"}])}))
@@ -129,6 +161,9 @@
            ["hx only in :identity"
             {:identity [:a {:hx-get "/i"} "i"] :content [:p "c"]}
             "<div class=\"wb-identity\"><a hx-get=\"/i\">i</a></div><main class=\"wb-main\" tabindex=\"-1\"><p>c</p></main>"]
+           ["hx only in :aside"
+            {:aside [:a {:hx-get "/s"} "s"] :content [:p "c"]}
+            "<div class=\"wb-columns\"><aside class=\"wb-aside\"><a hx-get=\"/s\">s</a></aside><main class=\"wb-main\" tabindex=\"-1\"><p>c</p></main></div>"]
            ["hx only in :footer"
             {:footer [:a {:hx-get "/f"} "f"] :content [:p "c"]}
             "<main class=\"wb-main\" tabindex=\"-1\"><p>c</p></main><footer class=\"wb-footer\"><a hx-get=\"/f\">f</a></footer>"]]]
@@ -339,7 +374,7 @@
         root       (second (re-find #"(?s):root \{(.*?)\}" css))
         declared   (set (map second (re-seq #"--wb-([a-z-]+)\s*:" (str root))))
         referenced (set (map second (re-seq #"var\(--wb-([a-z-]+)\)" css)))
-        seam       #{"accent" "bg" "border" "danger" "font" "gap" "measure" "muted" "text"}]
+        seam       #{"accent" "aside" "bg" "border" "danger" "font" "gap" "measure" "muted" "text"}]
     (is (= seam declared) "the theming seam, declared on :root")
     (is (= seam referenced) "and every knob is read")
     (is (= #{} (set/difference referenced declared)) (str "used but undeclared: " (set/difference referenced declared)))

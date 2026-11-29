@@ -2,11 +2,11 @@
 ;; engine by engine, against `clojure -M:nav-probe`. nav_checks_test holds that every check the
 ;; script declares passed and that the files below are the bytes they ran against, so a change to
 ;; any reds until they run again.
-{:checked "2026-11-19"
+{:checked "2026-11-29"
  :files {"nav.js" "a12ffa8cfad4ff1710281890c7a54d8f8c9fe7a11739a090f7dbb86def67fb04"
-         "wb.css" "551519f3b5b3de5eb2cdf9487e111dfd3f1bdf7d3d22337ed82b2fd9ad090595"
-         "nav-check.mjs" "aef469548290c4d18c68d634dbb3b64652a10960440ea2a607d27a13a63a4bcd"
-         "nav_probe.clj" "004ee3f968c4f464a0d63c919ece4bbf241130c1bf6f6eff6b7868057cca52d5"}
+         "wb.css" "2f0442315f3883d861cc3debfcf9419dde84288572311ee3dd8ee58dbf77a622"
+         "nav-check.mjs" "986bb0bc99584f3b29d654f1d88d23b5aaa96bf50696dedbdd01a2089b9143b0"
+         "nav_probe.clj" "e92d674af496447315d7641906c676ea1aaa66daf8605f17073ac7925fb69a21"}
  :runs [
   {:engine "chromium" :version "145.0.7632.6"
    :checks {"on load: the page is marked, a host's section and false marks, a fragment, a query, a section of the page and another origin's same path are not" true
@@ -21,9 +21,20 @@
             "header width at 360: every mode is the window with a 16px inset, never less" true
             "header width: a fixed element still stands against the viewport, in every mode" true
             "header width, beside a 15px scrollbar: the inset follows the body's width, not the viewport's, and a sticky header still sticks" true
+            "aside at 1470, header aligned: aside 223..479 beside main 479..1247, the header's content, nav and footer on the block" true
+            "no aside at 1470: the nav, identity and footer keep main's 48rem column, 351..1119" true
+            "aside at 1470, header held to the column: the header is the block, 223..1247" true
+            "aside right to left at 1470: the aside at the inline start, 991..1247, main 223..991" true
+            "aside under a host's own gap, measure and aside width: the block, its columns and insets follow them" true
+            "aside beside a 15px scrollbar: the block centres in the body's width, not the viewport's" true
+            "aside at its breakpoint: at 768 beside main (0..256, 256..768), at 767 above it" true
+            "aside beside a word wider than main's column: at 768 main keeps 256..768, the word overflows it, never the grid" true
+            "aside breakpoint in em: at the user's default font size (20 where the engine lets it be set, else its 16), 48em - 1px above main, 48em beside it, the aside 16rem" true
+            "aside at 360: above main, both the window with a 16px inset, nothing wider than the window" true
+            "aside kept across swaps: a link in it and one in <main> swap <main> only, the same aside node stays, its current link follows, no reload" true
             "type size: the body and a paragraph in <main> are the user's default font size (20 where the engine lets it be set, else its 16)" true
             "no CSP violation, no script error" true}}
-  {:engine "webkit" :version "26.4"
+  {:engine "webkit" :version "26.0"
    :checks {"on load: the page is marked, a host's section and false marks, a fragment, a query, a section of the page and another origin's same path are not" true
             "a nav link swaps <main> and the mark follows, without a reload" true
             "a link inside <main> moves the mark too, and a false mark becomes the page" true
@@ -36,7 +47,19 @@
             "header width at 360: every mode is the window with a 16px inset, never less" true
             "header width: a fixed element still stands against the viewport, in every mode" true
             "header width, beside a 15px scrollbar: the inset follows the body's width, not the viewport's, and a sticky header still sticks" true
+            "aside at 1470, header aligned: aside 223..479 beside main 479..1247, the header's content, nav and footer on the block" true
+            "no aside at 1470: the nav, identity and footer keep main's 48rem column, 351..1119" true
+            "aside at 1470, header held to the column: the header is the block, 223..1247" true
+            "aside right to left at 1470: the aside at the inline start, 991..1247, main 223..991" true
+            "aside under a host's own gap, measure and aside width: the block, its columns and insets follow them" true
+            "aside beside a 15px scrollbar: the block centres in the body's width, not the viewport's" true
+            "aside at its breakpoint: at 768 beside main (0..256, 256..768), at 767 above it" true
+            "aside beside a word wider than main's column: at 768 main keeps 256..768, the word overflows it, never the grid" true
+            "aside breakpoint in em: at the user's default font size (20 where the engine lets it be set, else its 16), 48em - 1px above main, 48em beside it, the aside 16rem" true
+            "aside at 360: above main, both the window with a 16px inset, nothing wider than the window" true
+            "aside kept across swaps: a link in it and one in <main> swap <main> only, the same aside node stays, its current link follows, no reload" true
             "type size: the body and a paragraph in <main> are the user's default font size (20 where the engine lets it be set, else its 16)" true
             "no CSP violation, no script error" true}}
  ]
- :not-verified ["Firefox: no engine of it on this machine"]}
+ :not-verified ["Firefox: no engine of it on this machine"
+                "WebKit: no knob for the default font size, so its aside breakpoint is held at 16px only"]}

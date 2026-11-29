@@ -1,10 +1,16 @@
 (ns dev.arkaitz.web-base.shell
   "The page shell as a set of slots the host fills (SPEC §13): `:lang`,
-  `:title`, `:head`, `:scripts`, `:header`, `:header-width`, `:nav`, `:identity`, `:content`,
-  `:footer`. `:header-width` (since 0.27.0) is how wide the header stands: `:full`, the
+  `:title`, `:head`, `:scripts`, `:header`, `:header-width`, `:nav`, `:identity`, `:aside`,
+  `:content`, `:footer`. `:header-width` (since 0.27.0) is how wide the header stands: `:full`, the
   default, spans the window; `:aligned` spans it with its content where `<main>`'s text
   starts and ends, never nearer the edge than `--wb-gap`; `:measure` is the column the rest
   of the page keeps.
+  `:aside` (since 0.27.0) stands beside `<main>`, at its inline start from 48em up and above
+  it below: both in one block `--wb-aside` (16rem) plus `--wb-measure` wide, which the nav,
+  identity, footer and a header held to the column follow. It is outside `<main>`, so a
+  `wb/link` swap keeps it, and /wb/nav.js marks its current link when the links sit in a
+  `data-wb-nav` element. It belongs to the layout, as the nav does: a swap keeps the aside of
+  the page it leaves, so pages that do not share one are linked with a plain `<a>`.
   It is an ordinary layout — a function of one slot map — usable as the
   outermost entry of a route's `:wb/layouts` or called by the host's own
   layout. Absent slots emit nothing.
@@ -67,7 +73,7 @@
       (throw (ex-info "web-base: :header-width is one of :full, :aligned or :measure" {:slot :header-width :value width}))))
 
 (defn page
-  [{:keys [lang title head scripts header header-width nav content footer request] who :identity}]
+  [{:keys [lang title head scripts header header-width nav aside content footer request] who :identity}]
   (render/check-scripts! scripts [:scripts])
   (render/check-scripts! (:wb/scripts request) [:wb/scripts])
   (when (seq (concat (:wb/scripts request) scripts)) (render/mark-scripted! request))
@@ -78,7 +84,8 @@
                                  (when nav [:nav.wb-nav nav])
                                  (when who [:div.wb-identity who])
                                  ;; Focusable from a script, never by Tab: where /wb/nav.js puts the focus after a swap.
-                                 [:main.wb-main {:tabindex "-1"} content]
+                                 (let [main [:main.wb-main {:tabindex "-1"} content]]
+                                   (if aside [:div.wb-columns [:aside.wb-aside aside] main] main))
                                  (when footer [:footer.wb-footer footer])))
         token (token-for request body)]
     [:html (cond-> {} lang (assoc :lang lang))

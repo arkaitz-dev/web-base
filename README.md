@@ -433,9 +433,16 @@ written.
 A layout is a function of one map of slots: `:content`, `:request`, plus whatever
 the handler put under `:wb/slots`. Nesting is composition. `shell/page` is one
 such layout, with slots `:lang :title :head :scripts :header :header-width :nav :identity
-:content :footer`. `:header-width` (since 0.27.0) is `:full`, the default, a header that
+:aside :content :footer`. `:header-width` (since 0.27.0) is `:full`, the default, a header that
 spans the window; `:aligned`, one that spans it with its content where `<main>`'s text
-starts and ends, never nearer the edge than `--wb-gap`; or `:measure`, the page's column. The
+starts and ends, never nearer the edge than `--wb-gap`; or `:measure`, the page's column.
+`:aside` (since 0.27.0) stands beside `<main>`, at its inline start from 48em up and above it
+below: the two are one block, `--wb-aside` (16rem) plus `--wb-measure` wide and centred, which
+the nav, the identity, the footer and a `:measure` header follow, and an `:aligned` header's
+content starts where it starts. It is outside `<main>`, so a `wb/link` swap keeps it, and
+`/wb/nav.js` marks its current link when its links sit in a `data-wb-nav` element. Like the
+nav it belongs to the layout: a swap keeps the aside of the page it leaves, so pages that do
+not share one are linked with a plain `<a>`. uikit-base's `sidenav` is one to put there. The
 shell links `/wb/wb.css` (structural CSS, every colour a `--wb-*` custom
 property you redefine), `/wb/htmx.min.js` and `/wb/nav.js` (since 0.24.0, see "htmx"), and puts the CSRF token in
 `hx-headers:inherited` on `<body>` so every htmx request carries it — on a page whose

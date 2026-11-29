@@ -7,8 +7,8 @@ the behaviour. Every release is on Clojars as `dev.arkaitz/web-base` and tagged 
 
 ## 0.27.0 — 2026-11-17
 
-The chrome's current page follows a swap, the header spans the window, and the text
-follows the reader's own font size.
+The chrome's current page follows a swap, the header spans the window, the text follows
+the reader's own font size, and a page can hold an aside beside `<main>`.
 
 **Breaking:** the shell's header is no longer held to the page's column. It spans the
 window, its content `--wb-gap` from the edges; a header that is not a full-width bar moves
@@ -28,6 +28,15 @@ from the column to those edges. `:header-width :measure` gives back the column.
   so a bar that bleeds over `--wb-gap` reaches the header's edges under `:full` (the
   window's) and `:measure` (the column's); under `:aligned` it reaches the column's edges, or
   the window's where the window is narrower than the column.
+
+- `shell/page` takes `:aside`, a column beside `<main>`: at `<main>`'s inline start from
+  48em up, above it below, both one centred block `--wb-aside` (a new property, 16rem) plus
+  `--wb-measure` wide. With an aside on the page the nav, the identity, the footer and a
+  `:measure` header take the block's width, and an `:aligned` header's content starts where
+  it does; a page without one is unchanged, byte for byte. Outside `<main>`, a `wb/link` swap
+  keeps it, and `/wb/nav.js` marks its current link in a `data-wb-nav` element. Nothing in
+  it is sticky: a menu that stays in view is the plugin's that draws it, which knows a
+  sticky header above it.
 
 - `/wb/nav.js` marks the current page on load and after every swap: in the shell's nav
   (`.wb-nav`) or any element outside `<main>` that carries `data-wb-nav`, the link whose

@@ -5,6 +5,26 @@ changes what a working host sees. A **minor** adds, and may break: when it does,
 opens with **Breaking**, says what a host must change, and the README says "since" beside
 the behaviour. Every release is on Clojars as `dev.arkaitz/web-base` and tagged `vX.Y.Z`.
 
+## 0.28.0 — unreleased
+
+A nav marks the section a page belongs to, and keeps it right across swaps.
+
+- `/wb/nav.js` marks a section in an element outside `<main>` that carries
+  `data-wb-nav="sections"`: when none of its links is the page, the one whose path is the
+  longest prefix of the address bar's at a segment boundary is `aria-current="true"` —
+  `/courses` for `/courses/7` and `/courses/7/lessons/2` unless a deeper link is a prefix too,
+  never for `/coursesx/1`; `/` is no section; a trailing slash on the link is ignored. There
+  `true` is the script's, on load and after every swap: one the server rendered, or the one
+  the page before needed, is taken off. A host's `"location"` on the winning link stands for
+  the mark and is kept, with no `true` beside it. A server-side `true` alone could not do it:
+  a `wb/link` swap keeps the chrome, so the old section stayed marked.
+- A nav without that value is unchanged: its `true` and `"location"` stay the host's.
+- Held in a real engine: the nav probe's `/sec/…` pages and ten new checks in
+  `test/browser/nav-check.mjs`, recorded in `nav-checks.edn`.
+
+**In your app:** nothing, unless a nav of yours wants its section marked: give it
+`data-wb-nav="sections"` and drop any `aria-current="true"` you computed for it.
+
 ## 0.27.0 — 2026-11-30
 
 The chrome's current page follows a swap, the header spans the window, the text follows

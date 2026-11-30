@@ -11,7 +11,12 @@
   and `/rtl`, whose page is written right to left) it serves the same header beside an
   `:aside`, with a nav, an identity and a footer (`/none`: the same page with no aside; `/long`:
   a word wider than main's column); under `/side/a`, `/side/b` and `/side/c`, an aside whose
-  `data-wb-nav` links are swapped between."
+  `data-wb-nav` links are swapped between. Under `/sec/…`, a header holding a
+  `data-wb-nav=\"sections\"` nav — every case of a section mark: a root link, a boundary decoy,
+  a deeper and a shallower prefix in both orders, a trailing slash, a stale server `true` and a
+  host's `location`, a `false` that must become the mark, and links that never count (a query, a
+  fragment, a hashed path, another origin) — beside a plain `data-wb-nav` nav that must stay as it
+  is, and with a sections nav inside `<main>` the script must leave alone."
   (:require [dev.arkaitz.web-base :as wb]
             [dev.arkaitz.web-base.response :as response]
             [dev.arkaitz.web-base.server :as server]
@@ -80,6 +85,36 @@
                                    (wb/link "/side/b" {:id "as-b"} "B")
                                    (wb/link "/side/c" {:id "as-c"} "C")])))
 
+(defn- sec-layout [slots]
+  (shell/page (assoc slots :header (list [:nav {:data-wb-nav "sections" :aria-label "Sections"}
+                                          [:a {:id "s-root" :href "/"} "Root"]
+                                          [:a {:id "s-query" :href "?q=1"} "Query"]
+                                          [:a {:id "s-frag" :href "#"} "Top"]
+                                          [:a {:id "s-hashdeep" :href "/sec/courses/7/lessons#x"} "Lessons' top"]
+                                          [:a {:id "s-other" :href "http://example.test/sec/courses/7/lessons/2"} "Elsewhere"]
+                                          (wb/link "/sec/course" {:id "s-course"} "Course")
+                                          (wb/link "/sec/courses/7/lessons" {:id "s-deep" :aria-current "false"} "Lessons")
+                                          (wb/link "/sec/courses" {:id "s-courses"} "Courses")
+                                          [:a {:id "s-cat" :href "/sec/catalogue/" :aria-current "true"} "Catalogue"]
+                                          (wb/link "/sec/catalogue/3" {:id "s-cat3"} "Catalogue 3")
+                                          [:a {:id "s-loc" :href "/sec/loc" :aria-current "location"} "Loc"]]
+                                         [:nav {:data-wb-nav true :aria-label "Plain"}
+                                          (wb/link "/sec/courses" {:id "p-courses"} "Courses")
+                                          [:a {:id "p-host" :href "/sec/other" :aria-current "true"} "Other"]]))))
+
+(def ^:private sec-pages
+  "Every page of `/sec`, each linked from every other's <main>, so a step swaps to any."
+  ["/sec/courses" "/sec/courses/7" "/sec/courses/7/lessons/2" "/sec/catalogue/3" "/sec/catalogue/3/x"
+   "/sec/catalogue/9" "/sec/coursesx/1" "/sec/loc/1" "/sec/other"])
+
+(defn- sec-page [path]
+  (fn [_] (response/ok [:div [:p {:id "label"} path]
+                        (for [to sec-pages] (wb/link to {:class "to" :data-to to} to))
+                        ;; Inside <main>: the script marks no section here, nor takes a true off.
+                        [:nav {:data-wb-nav "sections" :aria-label "In main"}
+                         [:a {:id "m-sec" :href "/sec/courses"} "Courses"]
+                         [:a {:id "m-stale" :href "/sec/catalogue/" :aria-current "true"} "Catalogue"]]])))
+
 (defn- side-page [label]
   (fn [_] (response/ok [:div [:p {:id "label"} label] (wb/link "/side/c" {:id "main-c"} "C from main")])))
 
@@ -99,6 +134,8 @@
                            ["/rtl" {:get (hw-page false)}]
                            ["/none" {:get (hw-page false)}]
                            ["/long" {:get long-page}]]
+                          (into ["/sec" {:wb/layouts [sec-layout]}]
+                                (for [path sec-pages] [(subs path 4) {:get (sec-page path)}]))
                           ["/side" {:wb/layouts [side-layout]}
                            ["/a" {:get (side-page "page a")}]
                            ["/b" {:get (side-page "page b")}]

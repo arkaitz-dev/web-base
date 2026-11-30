@@ -3,10 +3,10 @@
 ;; script declares passed and that the files below are the bytes they ran against, so a change to
 ;; any reds until they run again.
 {:checked "2026-11-30"
- :files {"nav.js" "a12ffa8cfad4ff1710281890c7a54d8f8c9fe7a11739a090f7dbb86def67fb04"
+ :files {"nav.js" "0be4db91b61511dd96857bb53cdaffb8f6288526946d7ff0df0e7a93d0217739"
          "wb.css" "a06993689204d352d77ec7d1df188cc68de77d78406beab71dd00d1afbfc12b6"
-         "nav-check.mjs" "201bbcce3f1fa1a3f094de03fa1481b3f602ec34fe07e7154e42b0f0c72244ca"
-         "nav_probe.clj" "e92d674af496447315d7641906c676ea1aaa66daf8605f17073ac7925fb69a21"}
+         "nav-check.mjs" "24fc44d6c8463ba1e0bd5bd37c82a1052a2745c887b4dd177832298e6d79c655"
+         "nav_probe.clj" "9ecde64854ad4ddb361ff67f1d582361452097f86c8f675af9ae3df6236fdd06"}
  :runs [
   {:engine "chromium" :version "145.0.7632.6"
    :checks {"on load: the page is marked, a host's section and false marks, a fragment, a query, a section of the page and another origin's same path are not" true
@@ -14,6 +14,16 @@
             "a link inside <main> moves the mark too, and a false mark becomes the page" true
             "Back marks the page it returns to" true
             "Forward marks the page it goes to" true
+            "sections, on load: under /sec/courses/7 the section link is true, the stale server true taken off, the plain nav as it was" true
+            "sections, after a swap to /sec/courses/7/lessons/2: the deepest prefix, though a shallower one comes after it" true
+            "sections, after a swap to /sec/catalogue/3: a page link, and no section mark though a shorter prefix stands before it" true
+            "sections, after a swap to /sec/catalogue/3/x: the longer of two prefixes, the shorter first and with a trailing slash" true
+            "sections, after a swap to /sec/catalogue/9: a prefix written with a trailing slash" true
+            "sections, after a swap to /sec/coursesx/1: nothing: /sec/courses is no prefix of /sec/coursesx, and / is no section" true
+            "sections, after a swap to /sec/courses: the page in both navs, and no section mark" true
+            "sections, after a swap to /sec/loc/1: the host's location on the longest prefix kept, and no true beside it" true
+            "sections, Back to /sec/courses: the page again, no section mark" true
+            "sections, on load of /sec/other: no section; the plain nav keeps its host's true, never made the page" true
             "header width, default at 1470: the header spans the window, its content 16px in" true
             "header width, aligned at 1470: the header spans the window, its content starts and ends with main's text" true
             "header width, aligned under a host's own gap and measure: its content follows them" true
@@ -40,6 +50,16 @@
             "a link inside <main> moves the mark too, and a false mark becomes the page" true
             "Back marks the page it returns to" true
             "Forward marks the page it goes to" true
+            "sections, on load: under /sec/courses/7 the section link is true, the stale server true taken off, the plain nav as it was" true
+            "sections, after a swap to /sec/courses/7/lessons/2: the deepest prefix, though a shallower one comes after it" true
+            "sections, after a swap to /sec/catalogue/3: a page link, and no section mark though a shorter prefix stands before it" true
+            "sections, after a swap to /sec/catalogue/3/x: the longer of two prefixes, the shorter first and with a trailing slash" true
+            "sections, after a swap to /sec/catalogue/9: a prefix written with a trailing slash" true
+            "sections, after a swap to /sec/coursesx/1: nothing: /sec/courses is no prefix of /sec/coursesx, and / is no section" true
+            "sections, after a swap to /sec/courses: the page in both navs, and no section mark" true
+            "sections, after a swap to /sec/loc/1: the host's location on the longest prefix kept, and no true beside it" true
+            "sections, Back to /sec/courses: the page again, no section mark" true
+            "sections, on load of /sec/other: no section; the plain nav keeps its host's true, never made the page" true
             "header width, default at 1470: the header spans the window, its content 16px in" true
             "header width, aligned at 1470: the header spans the window, its content starts and ends with main's text" true
             "header width, aligned under a host's own gap and measure: its content follows them" true

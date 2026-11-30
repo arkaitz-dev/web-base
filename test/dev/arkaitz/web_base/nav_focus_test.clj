@@ -38,7 +38,8 @@
   ;; (test/browser/nav-check.mjs, held by nav_checks_test).
   (let [js (slurp (:body (app (mock/request :get "/wb/nav.js"))))]
     (is (str/includes? js "\".wb-nav a[href], [data-wb-nav] a[href]\"") "the shell's nav and any nav a page marks as its chrome")
-    (is (str/includes? js "a.closest(\"main\")") "a link inside the swapped <main> is skipped")))
+    (is (str/includes? js "a.closest(\"main\")") "a link inside the swapped <main> is skipped")
+    (is (str/includes? js "'[data-wb-nav=\"sections\"]'") "and a nav that asks for it has its section marked")))
 
 (deftest an-anonymous-page-of-links-writes-no-session-and-carries-no-token
   (let [r (app (mock/request :get "/"))]

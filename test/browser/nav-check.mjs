@@ -48,6 +48,52 @@ await check('Forward marks the page it goes to', async () => {
   await p.goForward(); await at('/c'); return marks();
 }, m => only(m, 'nav-c') && kept(m));
 
+// Section marks, in a data-wb-nav="sections" nav: each step compares the whole map of the
+// section nav (s-*) and of a plain data-wb-nav beside it (p-*) with what the rule gives for the
+// address, and each differs from the step before, so a mark the script failed to recompute
+// reds. A swap is proved one by the page that was loaded staying loaded, and its landing by
+// the label <main> shows. s-cat is server-rendered "true", stale everywhere but under
+// /sec/catalogue/ with no deeper link: no load lands where it would be right.
+const secIds = ['s-root', 's-query', 's-frag', 's-hashdeep', 's-other', 's-course', 's-deep', 's-courses', 's-cat', 's-cat3', 's-loc', 'p-courses', 'p-host', 'm-sec', 'm-stale'];
+const secMap = (q) => q.evaluate(ids => Object.fromEntries(ids.map(id => [id, document.getElementById(id)?.getAttribute('aria-current') ?? null])), secIds);
+const secWant = (marks) => Object.fromEntries(secIds.map(id => [id, id in marks ? marks[id] : ({ 's-loc': 'location', 'p-host': 'true', 'm-stale': 'true' })[id] ?? null]));
+const same = (a, b) => secIds.every(id => a[id] === b[id]);
+const sq = await ctx.newPage(); sq.on('pageerror', e => errors.push(String(e)));
+const secGo = async (path) => {
+  await sq.locator(`main a.to[data-to="${path}"]`).click();
+  await sq.waitForFunction(path => location.pathname === path && document.getElementById('label')?.textContent === path, path);
+  await sq.waitForTimeout(150);
+  return { m: await secMap(sq), swapped: await sq.evaluate(() => window.__secLoaded === 1) };
+};
+await check('sections, on load: under /sec/courses/7 the section link is true, the stale server true taken off, the plain nav as it was', async () => {
+  await sq.goto(base + '/sec/courses/7'); await sq.evaluate(() => { window.__secLoaded = 1; });
+  return { m: await secMap(sq) };
+}, s => same(s.m, secWant({ 's-courses': 'true', 's-deep': 'false' })));
+// Each step names its own check, a literal (nav_checks_test reads them from this source), and
+// is compared with the step before it, so a mark the script failed to recompute reds.
+const secStep = async (path, marks, before) => {
+  const want = secWant(marks);
+  return { ...(await secGo(path)), want, differs: !same(want, secWant(before)) };
+};
+const secPass = s => s.swapped && s.differs && same(s.m, s.want);
+await check('sections, after a swap to /sec/courses/7/lessons/2: the deepest prefix, though a shallower one comes after it', () => secStep('/sec/courses/7/lessons/2', { 's-deep': 'true' }, { 's-courses': 'true', 's-deep': 'false' }), secPass);
+await check('sections, after a swap to /sec/catalogue/3: a page link, and no section mark though a shorter prefix stands before it', () => secStep('/sec/catalogue/3', { 's-cat3': 'page' }, { 's-deep': 'true' }), secPass);
+await check('sections, after a swap to /sec/catalogue/3/x: the longer of two prefixes, the shorter first and with a trailing slash', () => secStep('/sec/catalogue/3/x', { 's-cat3': 'true' }, { 's-cat3': 'page' }), secPass);
+await check('sections, after a swap to /sec/catalogue/9: a prefix written with a trailing slash', () => secStep('/sec/catalogue/9', { 's-cat': 'true' }, { 's-cat3': 'true' }), secPass);
+await check('sections, after a swap to /sec/coursesx/1: nothing: /sec/courses is no prefix of /sec/coursesx, and / is no section', () => secStep('/sec/coursesx/1', {}, { 's-cat': 'true' }), secPass);
+await check('sections, after a swap to /sec/courses: the page in both navs, and no section mark', () => secStep('/sec/courses', { 's-courses': 'page', 'p-courses': 'page' }, {}), secPass);
+await check('sections, after a swap to /sec/loc/1: the host\'s location on the longest prefix kept, and no true beside it', () => secStep('/sec/loc/1', {}, { 's-courses': 'page', 'p-courses': 'page' }), secPass);
+await check('sections, Back to /sec/courses: the page again, no section mark', async () => {
+  await sq.goBack(); await sq.waitForFunction(() => location.pathname === '/sec/courses' && document.getElementById('label')?.textContent === '/sec/courses'); await sq.waitForTimeout(150);
+  return { m: await secMap(sq), swapped: await sq.evaluate(() => window.__secLoaded === 1) };
+  // htmx restores the page from the server, chrome included, without a reload: s-deep is back to
+  // the false the server renders, which the script leaves as it is on a link that is no mark.
+}, s => s.swapped && same(s.m, secWant({ 's-courses': 'page', 'p-courses': 'page', 's-deep': 'false' })));
+await check('sections, on load of /sec/other: no section; the plain nav keeps its host\'s true, never made the page', async () => {
+  await sq.goto(base + '/sec/other'); return { m: await secMap(sq) };
+}, s => same(s.m, secWant({ 's-deep': 'false' })));
+await sq.close();
+
 // The shell's header at each :header-width, measured in a page of its own at a set width.
 // 48rem = 768px and --wb-gap = 16px, so at 1470 the column is 351..1119 and its text 367..1103.
 const box = async (path, width) => {

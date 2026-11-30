@@ -25,7 +25,7 @@ clinic's appointment book need this, unchanged? If not, it does not belong here.
 
 ```clojure
 ;; deps.edn — from Clojars
-dev.arkaitz/web-base {:mvn/version "0.27.0"}
+dev.arkaitz/web-base {:mvn/version "0.28.0"}
 
 ;; or straight from git, to track a commit
 dev.arkaitz/web-base {:git/url "https://github.com/arkaitz-dev/web-base"
@@ -841,6 +841,12 @@ After the swap the base's `/wb/nav.js` moves the focus to `<main>`, which carrie
   address bar's is `aria-current="page"`, and no other is. `page` there is the script's:
   mark a section a page belongs to as `aria-current="true"` (or `"location"`), which it
   keeps. A link to a fragment, a query of the same page or another origin is never marked.
+  Since 0.28.0 a nav may leave its section mark to the script too: in an element with
+  `data-wb-nav="sections"`, when none of its links is the page, the one whose path is the
+  longest prefix of the address bar's at a segment boundary is `aria-current="true"` —
+  `/courses` for `/courses/7`, never for `/coursesx/1`, and `/` for nothing — and there
+  `true` is the script's: a stale one is taken off after every swap. A host's `"location"` on
+  that link stands for the mark and is kept, with no `true` beside it.
   A counter in the header still needs `hx-swap-oob` from the page.
 
 ### Lifecycle

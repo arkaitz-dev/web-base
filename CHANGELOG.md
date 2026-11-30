@@ -5,6 +5,15 @@ changes what a working host sees. A **minor** adds, and may break: when it does,
 opens with **Breaking**, says what a host must change, and the README says "since" beside
 the behaviour. Every release is on Clojars as `dev.arkaitz/web-base` and tagged `vX.Y.Z`.
 
+## 0.29.0 — unreleased
+
+- `htmx/current-path`: the path of the page an htmx request was sent from, read from the
+  `HX-Current-URL` htmx 4 sends — raw, percent-encoded as Ring's `:uri` is, without its query or
+  fragment — or nil without one, or when it is no URL with an absolute path. For an answer that
+  redraws a piece of the chrome out of band and marks the page it lands in (uikit-base's
+  `navbar-link`); every host had parsed the header by hand (shop U-N1). The client sends it, so
+  it marks and never authorizes.
+
 ## 0.28.0 — 2026-11-30
 
 A nav marks the section a page belongs to, and keeps it right across swaps.

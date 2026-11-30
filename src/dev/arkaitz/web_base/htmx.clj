@@ -38,6 +38,19 @@
     (and (= "true" (get headers "hx-request"))
          (not= "full" (get headers "hx-request-type")))))
 
+(defn current-path
+  "The path of the page an htmx request was sent from, as htmx 4 names it in `HX-Current-URL`
+  (the address bar's whole URL), or nil when the request carries none or it is no URL with an
+  absolute path. Raw, as Ring's `:uri` is: a percent-encoded path is kept as the browser sent
+  it, so it compares with the paths a host writes. For an answer aimed elsewhere that marks the
+  page — `navbar-link`'s `:current` — never to authorize anything: the header is the client's
+  to send, and the page it names is only what the client could mark itself."
+  [request]
+  (when-let [url (get-in request [:headers "hx-current-url"])]
+    (try (let [path (.getRawPath (java.net.URI. url))]
+           (when (and path (.startsWith path "/")) path))
+         (catch java.net.URISyntaxException _ nil))))
+
 (defn refresh
   "`response` asking htmx to reload the whole page. For a fragment that rotated the
   session: the page it lands in still carries the old CSRF token in `<body>`'s

@@ -25,7 +25,7 @@ clinic's appointment book need this, unchanged? If not, it does not belong here.
 
 ```clojure
 ;; deps.edn — from Clojars
-dev.arkaitz/web-base {:mvn/version "0.28.0"}
+dev.arkaitz/web-base {:mvn/version "0.29.0"}
 
 ;; or straight from git, to track a commit
 dev.arkaitz/web-base {:git/url "https://github.com/arkaitz-dev/web-base"
@@ -803,6 +803,11 @@ add — rides along with `hx-swap-oob="true"` and its own id.
       (response/ok rows)
       (response/ok (contacts-page q rows)))))
 ```
+
+An answer aimed elsewhere that redraws a piece of the chrome out of band — a cart's count in
+the bar — marks it for the page it lands in, not for its own request: `(htmx/current-path
+request)` (since 0.29.0) is that page's path, read from the `HX-Current-URL` htmx 4 sends, raw
+as Ring's `:uri` is, or nil. The client sends it, so it marks and never authorizes.
 
 **Links between your pages** (since 0.24.0) repaint only `<main>`, as a single-page
 application would, and keep a real `href`:

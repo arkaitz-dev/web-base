@@ -5,7 +5,7 @@ changes what a working host sees. A **minor** adds, and may break: when it does,
 opens with **Breaking**, says what a host must change, and the README says "since" beside
 the behaviour. Every release is on Clojars as `dev.arkaitz/web-base` and tagged `vX.Y.Z`.
 
-## 0.27.0 — 2026-11-17
+## 0.27.0 — 2026-11-30
 
 The chrome's current page follows a swap, the header spans the window, the text follows
 the reader's own font size, and a page can hold an aside beside `<main>`.

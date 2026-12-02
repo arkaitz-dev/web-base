@@ -25,7 +25,7 @@ clinic's appointment book need this, unchanged? If not, it does not belong here.
 
 ```clojure
 ;; deps.edn — from Clojars
-dev.arkaitz/web-base {:mvn/version "0.29.0"}
+dev.arkaitz/web-base {:mvn/version "0.30.0"}
 
 ;; or straight from git, to track a commit
 dev.arkaitz/web-base {:git/url "https://github.com/arkaitz-dev/web-base"
@@ -312,6 +312,7 @@ cookie again, which that store could never revoke anyway.
 | `:stylesheets` | `["/app.css"]`: linked by the shell after `wb.css`, a plugin's before the host's, on every page and error page drawn with the shell (since 0.11.0) |
 | `:scripts` | `["/js/app.js"]`: loaded by the shell on every page and error page it draws, after `/wb/nav.js` and before a route's `:wb/scripts`, each deferred under the CSP nonce, a plugin's before yours; local paths, each given once. A page loads them whatever it is, so they never make it a page with scripts of its own: a `wb/link` swap of it stays a swap (since 0.25.0) |
 | `:plugins` | values contributing the keys above; see "Plugins" (since 0.11.0) |
+| `:asset-manifest` | `{"/ui/kit.css" "/ui/kit.3f9a2c1b5d7e9a01.css"}`, written by a build: each fingerprinted path is served `immutable` and linked by the shell in place of its logical one; checked at construction against the bytes served; see "Assets for production" (since 0.30.0) |
 
 Every malformed or missing required value fails at construction, naming the key, and
 every refusal the base throws says `web-base:` first, so a host's log names who refused.
@@ -939,6 +940,64 @@ entry. The address is the proxy's spelling, brackets and port removed. The schem
 gives is also what an anonymous POST's `Origin` is compared with (since 0.21.0), so a
 host behind TLS without `:proxy-hops` refuses those from browsers that send no
 `Sec-Fetch-Site`.
+
+### Assets for production
+
+In development every asset is served as its file and revalidated on each load. For a
+release (since 0.30.0) a build step writes each stylesheet and script a second time —
+minified if it is a stylesheet, under a name that carries the fingerprint of its bytes,
+with a `.br` and a `.gz` beside it — and a manifest the handler serves them by. Nothing
+of it runs in development or in tests, and a host that never calls it is served as before.
+
+In the host's `build.clj`, before the uberjar, on a clean class directory:
+
+```clojure
+(require '[dev.arkaitz.web-base.assets :as assets]
+         '[dev.arkaitz.web-base.optimise :as optimise])
+
+(optimise/optimise! {:roots     [assets/base-root                    ; /wb/, the base's own
+                                 {:path "/" :root "public"}]         ; your :static, and each :assets root
+                     :classpath (:classpath-roots basis)             ; directories and jars
+                     :out       "target/classes"
+                     :manifest  "asset-manifest.edn"})
+```
+
+and where the host builds its config, the manifest as a value — the base never looks for
+a file:
+
+```clojure
+:asset-manifest (some-> (io/resource "asset-manifest.edn") slurp edn/read-string)
+```
+
+What follows from it:
+
+- **A fingerprinted path names its bytes**, so it is served `Cache-Control: public,
+  max-age=31536000, immutable`: a returning browser asks for nothing until a deploy
+  changes the file, which changes its name. The shell links every stylesheet and script it
+  emits at its manifest path; a logical path still answers, revalidated, for anything that
+  links it by hand.
+- **`.br` and `.gz` are negotiated** by `Accept-Encoding` — q-values, `*`, br on a tie —
+  under every root, with `Vary: Accept-Encoding` on every answer for such a file. Pages
+  are never compressed by the base: a compressed page that carries a CSRF token leaks it
+  to whoever can measure its length.
+- **The manifest is checked when the handler is built**: every entry is re-hashed from
+  the bytes the base would serve, and a `.gz` must decode to them. A manifest from another
+  build refuses to start, naming the entry, and so does a `:static` with `:loader` or
+  `:paths`, whose files the base cannot read. With a manifest, a fingerprinted name it
+  does not carry is not served, so a file a previous build left behind never is.
+- **The build needs `brotli`** on its PATH (`:brotli` names another program); a release
+  without it stops there rather than ship uncompressed. Each run of it is bounded
+  (`:timeout-ms`).
+- **The minifier removes what no parser reads** — comments (a `/*! … */` stays),
+  whitespace, the last semicolon — and leaves strings, `url()`, escapes and the values of
+  custom properties as written. Whether a sheet means the same afterwards is judged by
+  WebKit and Chromium against a corpus of traps, recorded in the repository.
+- A plugin's root is a root like any other: name its `:assets` in `:roots`. A step that
+  rewrites a library's stylesheet first — a kit cut to what the host uses — writes it into
+  `:out`, which is read first.
+
+In a native image, register the manifest and the fingerprinted files as resources, as any
+other file your `:static` serves.
 
 ### A native binary
 

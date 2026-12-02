@@ -5,6 +5,32 @@ changes what a working host sees. A **minor** adds, and may break: when it does,
 opens with **Breaking**, says what a host must change, and the README says "since" beside
 the behaviour. Every release is on Clojars as `dev.arkaitz/web-base` and tagged `vX.Y.Z`.
 
+## 0.30.0 — 2026-12-02
+
+Assets for production: fingerprinted, minified, precompressed — and nothing changes for a
+host that does not ask.
+
+- `:asset-manifest`, a map a build writes from each served path to the path carrying its
+  bytes' fingerprint (`/ui/kit.css` → `/ui/kit.<16 hex>.css`). A fingerprinted path is served
+  `Cache-Control: public, max-age=31536000, immutable`, under every root; the shell links every
+  stylesheet and script it emits at its manifest path; a logical path answers as before. The
+  manifest is checked when the handler is built — every entry re-hashed from the bytes served,
+  a `.gz` decoded — so one from another build refuses to start, naming the entry. With a
+  manifest, a fingerprinted name it does not carry is not served.
+- A file with a `.br` or `.gz` beside it is answered with the coding the request's
+  `Accept-Encoding` takes best (q-values, `*`, br on a tie, never a 406), with
+  `Vary: Accept-Encoding` on every answer for that file. A file without one is answered
+  byte for byte as before. Pages are not compressed.
+- `dev.arkaitz.web-base.optimise/optimise!`, the build step: for the stylesheets and scripts
+  under the roots it is given, read through a classpath of directories and jars, it writes the
+  fingerprinted files — a stylesheet minified — their `.gz` and `.br`, and the manifest. It
+  needs the `brotli` program and refuses without it. `minify-css` is judged by WebKit and
+  Chromium against a corpus of traps (`test/browser/css-check.mjs`).
+- `dev.arkaitz.web-base.assets`: `fingerprint`, `logical-path`, `fingerprinted-path`,
+  `base-root`, `check-manifest!`.
+- A `:static` with `:loader` or `:paths` is refused beside a manifest: the base checks the
+  files of its `:root`, and could not read what such a handler serves.
+
 ## 0.29.0 — 2026-11-30
 
 - `htmx/current-path`: the path of the page an htmx request was sent from, read from the

@@ -181,7 +181,7 @@
                            " in " (pr-str path) " — it takes " (pr-str (vec (sort allowed))))
                       {:config-key (conj path (first unknown))})))))
 
-(def ^:private base-asset-options {:path "/wb/" :root "dev/arkaitz/web_base/public"})
+(def ^:private base-asset-options assets/base-root)
 
 (defn- guarded-renderer
   "The host's `:render-error` as the base can trust it: a renderer that throws, or answers

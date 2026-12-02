@@ -1,0 +1,7 @@
+/* Written with CRLF, a CR alone and a form feed: each is one newline to a parser. */
+.t1 { content: "x\
+  y  z"; }
+.t2 { content: "  q  "; }
+.\31
+.t3 { color: red; }
+.t4 { color : red ; }.t5 { margin : 0 ; }.t6 { color: blue; }

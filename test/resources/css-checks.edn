@@ -1,0 +1,47 @@
+{:files {"css-check.mjs" "15addfd49016384db4c0992348b073f53c596db094a648710256425105d9bfa6"
+         "css_probe.clj" "cadd97683599cc684dc70bdcc607f9c67eda6c82b02b99afb0447ea3f150b29b"}
+ :runs [
+  {:engine "webkit" :version "26.0"
+   :sheets {"at-rules.css" {:equal true :rules 10 :selectors ["t1" "t2" "t3" "t4" "t5" "t6" "t7"] :original "8c4033364794b9bad3343d4f599192e276554012cb2e3bd6328838bb41544f00" :minified "5d6f9cfe81ffec755217e4d6f09590d17a06ad73b6f1652b475fecf3b549fba2"}
+            "comments.css" {:equal true :rules 8 :selectors ["t1" "t2" "t4" "t5" "t6" "t7" "t8" "t9"] :original "b6e0541f92a1ca48dc77c41694ed2425aaf250fb0d95fa39a4675edbb526bbde" :minified "4c97e59066972641de0e456887c178cff7682a30a478b326cbd4cd95ed73d987"}
+            "custom.css" {:equal true :rules 6 :selectors ["t4" "t5" "t6" "t7" "t8"] :original "7caa3af3303f1ec6993bdaae85c9d0c38095b929ce5d23489292c39af3bcf4a4" :minified "78d77f4dfb1a9d7563027e4f797d81bcd21887e813cd7d3d0473d008200a8c98"}
+            "escapes.css" {:equal true :rules 7 :selectors ["t1" "t4" "t5"] :original "c0ce0d6837df916d8a0b10888cc4c5dd84afe79a9b2f91c26db4f34e1e1ebbd6" :minified "8880ac2c677bfa186049a0ffbb1ffe66d0b8ad8e70c8dbb67b5b858d27de87b0"}
+            "invalid.css" {:equal true :rules 2 :selectors ["t1" "t2"] :original "740fd29e31d19269dac1af5161df93c63b5ad26a78e91810c24f53e82cf39345" :minified "9db28e1bae4d42f29b2e00ebb94291d9608e32ccade5220056d4b67dc6b98fc7"}
+            "nesting.css" {:equal true :rules 4 :selectors ["t1" "t2" "t3" "t4" "t5"] :original "9990242135f01dad6984fbd4fbe8ef819b11e7e13612a7faa388ce25730eb7ad" :minified "7a8768bc5298712a41e09ed23437a393c2ca33fff809c41872ca7aa099eeaaeb"}
+            "newlines.css" {:equal true :rules 6 :selectors ["t1" "t2" "t3" "t4" "t5" "t6"] :original "fa18bb9c5929d7caeb3fb2ce30db524de599f8df65b94ad6b3577846df25a71d" :minified "a84944a367cb74ce711a8c74e5fdd1a8ef2829ee18a77f95dc9fbcbdaef8a96e"}
+            "selectors.css" {:equal true :rules 10 :selectors ["t1" "t10" "t11" "t12" "t13" "t14" "t15" "t2" "t3" "t4" "t5" "t6" "t7" "t8" "t9"] :original "4e0520d4281d533349b1cca59882197f23fdb66250f9f047968d439d127d8d6a" :minified "da0fea064411703f2f75f94f4bca343421838eb705f1b57dc1073676e155eb60"}
+            "strings.css" {:equal true :rules 14 :selectors ["t1" "t10" "t11" "t12" "t13" "t14" "t2" "t3" "t4" "t5" "t6" "t7" "t8" "t9"] :original "8fe2b16a573a7604580097f47cbe9f1b8e68d2f68304bf747dc392f159bd8d18" :minified "9f205690d1f634dc4a576b0e660e6c08c9674c76d39fe869022d85afc8f226dd"}
+            "urls.css" {:equal true :rules 11 :selectors ["t1" "t10" "t2" "t3" "t4" "t5" "t6" "t7" "t8" "t9"] :original "0ff2b2ee1cf9e67bf98b37c4ecb3607753be819236074d5330091d5069610c85" :minified "832a7fd39e956b52e6cdd12a1850d67717a45b7b958e63ff9f1eee83d64e595c"}
+            "values.css" {:equal true :rules 10 :selectors ["t1" "t10" "t2" "t3" "t4" "t5" "t6" "t7" "t8" "t9"] :original "cca818209d0a507bc94a6a6c1efff6b0f48b750d9b71afea5e5529c37658e658" :minified "4ec77fa17c3373645b4c0dbee68985280b7a8add0c220ac385bf089c0c595778"}
+            "wb.css" {:equal true :rules 20 :selectors [] :original "a06993689204d352d77ec7d1df188cc68de77d78406beab71dd00d1afbfc12b6" :minified "405acc14537b6d0544b70c6838fbc409ef6ca90c0a897677223763af46440992"}}
+   :controls {"a custom property losing its spaces" false
+              "a declaration removed" false
+              "a descendant made a pseudo-class" false
+              "a media query losing its space" false
+              "a nested rule dropped" false
+              "a rule swallowed by a string" false
+              "a var() value losing its spaces" false
+              "an escape losing the space that ends it" false
+              "calc losing its spaces" false}}
+  {:engine "chromium" :version "145.0.7632.6"
+   :sheets {"at-rules.css" {:equal true :rules 10 :selectors ["t1" "t2" "t3" "t4" "t5" "t6" "t7"] :original "8c4033364794b9bad3343d4f599192e276554012cb2e3bd6328838bb41544f00" :minified "5d6f9cfe81ffec755217e4d6f09590d17a06ad73b6f1652b475fecf3b549fba2"}
+            "comments.css" {:equal true :rules 8 :selectors ["t1" "t2" "t4" "t5" "t6" "t7" "t8" "t9"] :original "b6e0541f92a1ca48dc77c41694ed2425aaf250fb0d95fa39a4675edbb526bbde" :minified "4c97e59066972641de0e456887c178cff7682a30a478b326cbd4cd95ed73d987"}
+            "custom.css" {:equal true :rules 6 :selectors ["t4" "t5" "t6" "t7" "t8"] :original "7caa3af3303f1ec6993bdaae85c9d0c38095b929ce5d23489292c39af3bcf4a4" :minified "78d77f4dfb1a9d7563027e4f797d81bcd21887e813cd7d3d0473d008200a8c98"}
+            "escapes.css" {:equal true :rules 7 :selectors ["t1" "t4" "t5"] :original "c0ce0d6837df916d8a0b10888cc4c5dd84afe79a9b2f91c26db4f34e1e1ebbd6" :minified "8880ac2c677bfa186049a0ffbb1ffe66d0b8ad8e70c8dbb67b5b858d27de87b0"}
+            "invalid.css" {:equal true :rules 2 :selectors ["t1" "t2"] :original "740fd29e31d19269dac1af5161df93c63b5ad26a78e91810c24f53e82cf39345" :minified "9db28e1bae4d42f29b2e00ebb94291d9608e32ccade5220056d4b67dc6b98fc7"}
+            "nesting.css" {:equal true :rules 4 :selectors ["t1" "t2" "t3" "t4" "t5"] :original "9990242135f01dad6984fbd4fbe8ef819b11e7e13612a7faa388ce25730eb7ad" :minified "7a8768bc5298712a41e09ed23437a393c2ca33fff809c41872ca7aa099eeaaeb"}
+            "newlines.css" {:equal true :rules 6 :selectors ["t1" "t2" "t3" "t4" "t5" "t6"] :original "fa18bb9c5929d7caeb3fb2ce30db524de599f8df65b94ad6b3577846df25a71d" :minified "a84944a367cb74ce711a8c74e5fdd1a8ef2829ee18a77f95dc9fbcbdaef8a96e"}
+            "selectors.css" {:equal true :rules 10 :selectors ["t1" "t10" "t11" "t12" "t13" "t14" "t15" "t2" "t3" "t4" "t5" "t6" "t7" "t8" "t9"] :original "4e0520d4281d533349b1cca59882197f23fdb66250f9f047968d439d127d8d6a" :minified "da0fea064411703f2f75f94f4bca343421838eb705f1b57dc1073676e155eb60"}
+            "strings.css" {:equal true :rules 14 :selectors ["t1" "t10" "t11" "t12" "t13" "t14" "t2" "t3" "t4" "t5" "t6" "t7" "t8" "t9"] :original "8fe2b16a573a7604580097f47cbe9f1b8e68d2f68304bf747dc392f159bd8d18" :minified "9f205690d1f634dc4a576b0e660e6c08c9674c76d39fe869022d85afc8f226dd"}
+            "urls.css" {:equal true :rules 11 :selectors ["t1" "t10" "t2" "t3" "t4" "t5" "t6" "t7" "t8" "t9"] :original "0ff2b2ee1cf9e67bf98b37c4ecb3607753be819236074d5330091d5069610c85" :minified "832a7fd39e956b52e6cdd12a1850d67717a45b7b958e63ff9f1eee83d64e595c"}
+            "values.css" {:equal true :rules 10 :selectors ["t1" "t10" "t2" "t3" "t4" "t5" "t6" "t7" "t8" "t9"] :original "cca818209d0a507bc94a6a6c1efff6b0f48b750d9b71afea5e5529c37658e658" :minified "4ec77fa17c3373645b4c0dbee68985280b7a8add0c220ac385bf089c0c595778"}
+            "wb.css" {:equal true :rules 20 :selectors [] :original "a06993689204d352d77ec7d1df188cc68de77d78406beab71dd00d1afbfc12b6" :minified "405acc14537b6d0544b70c6838fbc409ef6ca90c0a897677223763af46440992"}}
+   :controls {"a custom property losing its spaces" false
+              "a declaration removed" false
+              "a descendant made a pseudo-class" false
+              "a media query losing its space" false
+              "a nested rule dropped" false
+              "a rule swallowed by a string" false
+              "a var() value losing its spaces" false
+              "an escape losing the space that ends it" false
+              "calc losing its spaces" false}}]}

@@ -1,0 +1,4 @@
+.t1 { & :focus , &:hover { color : blue } color : red ; }
+.t2 { color: red; .t3 & { color: blue; } }
+.t4 { @media (min-width: 1px) { color: green; } }
+.t5 { color: red; }

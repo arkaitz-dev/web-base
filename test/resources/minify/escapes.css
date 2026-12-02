@@ -1,0 +1,7 @@
+.\31 23 { color: red; }
+.\31  .t1 { color: blue; }
+.\000031 2 { color: green; }
+.sm\:t2 { display: flex; }
+.sm\:t3 :hover { display: flex; }
+.t4\.x { color: red; }
+.t5 { color: red; }

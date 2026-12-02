@@ -1,0 +1,16 @@
+/* Strings pass whole: quotes, escapes, the passes' own characters inside. */
+.t1 { content : "a\"b; c" ; }
+.t2 { quotes : '\\' '"' ; }
+.t3 { content: "a   b"; }
+.t4[data-x="a  b"] { color: red; }
+.t5 { grid-template-areas: "a  b"   "c d"; display: grid; }
+.t6 { content: "/* x */"; }
+.t7 { content: "}"; }
+.t8 { content: ";"; }
+.t9 { content: "a : b , c"; }
+.t10 { content: "x\
+y"; }
+.t11 { content: "\201C"; }
+.t12 { content: "é→"; }
+.t13 { content: 'it\'s'; }
+.t14 { color: blue; }

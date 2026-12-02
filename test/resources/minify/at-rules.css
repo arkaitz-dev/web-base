@@ -1,0 +1,10 @@
+@layer a , b;
+@layer a { .t1 { color: red; } }
+@media screen and (min-width : 100px) { .t2 { color: red; } @layer b; }
+@supports (display : grid) and (not (display : inline-grid)) { .t3 { display: grid; } }
+@media (prefers-reduced-motion: reduce) { .t4 { animation: none; } }
+@keyframes spin { from { transform: rotate(0deg); } to { transform: rotate( 360deg ); } }
+.t5 { animation: spin 1s linear infinite; }
+@container (min-width: 30em) { .t6 { color: red; } }
+@property --p { syntax : "<length>" ; inherits : false ; initial-value : 0px ; }
+.t7 { color: red; }

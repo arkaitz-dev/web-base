@@ -1,0 +1,6 @@
+:root { --t1 : 1rem ; --t2:  a   b ; --t3: rgb( 1 , 2 , 3 ) ; }
+.t4 { --u: a : b; color: var( --t3 ); }
+.t5 { margin: var(--t1, 0px); }
+.t6 { --b: { a : b ; } ; --c:{a;}; color: red; }
+.t7 { margin: VAR( --t1 , 0px ) ; }
+.t8 { color: blue; }

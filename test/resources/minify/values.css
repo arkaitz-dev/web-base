@@ -1,0 +1,10 @@
+.t1 { width : calc( 1px  -  -2px ) ; }
+.t2 { width: calc(1px + 2px); height: calc(100% - (2 * 1rem)); }
+.t3 { color : red ! important ;;; }
+.t4 { font : 1rem / 1.5 ui-sans-serif , system-ui , sans-serif ; }
+.t5 { transition: color .2s ease-in-out , background-color .2s ; }
+.t6 { margin : 0 auto ; padding:1px 2px 3px 4px }
+.t7 { box-shadow: 0 0 0 1px rgb(0 0 0 / 50%), inset 0 1px 2px #0003; }
+.t8 { color: color-mix(in oklab, red 40%, blue); }
+.t9 { aspect-ratio: 16 / 9; }
+.t10 { width: min(100%, 48rem); }

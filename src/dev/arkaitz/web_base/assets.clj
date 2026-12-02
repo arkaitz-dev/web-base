@@ -35,6 +35,18 @@
   (when-let [[_ stem _ ext] (re-matches fingerprinted-shape (str path))]
     (str stem ext)))
 
+(defn fingerprinted-path
+  "`path` with fingerprint `fp` before its last extension — `/ui/kit.css` →
+  `/ui/kit.<fp>.css` — the inverse of `logical-path`; nil for a last segment with no
+  extension, which has nowhere to carry one."
+  [path fp]
+  (when-let [[_ stem ext] (re-matches #"^(.*/?[^/]*?)(\.[^./]+)$" (str path))]
+    (str stem "." fp ext)))
+
+(def base-root
+  "Where the base serves its own files from: `/wb/`, out of its jar."
+  {:path "/wb/" :root "dev/arkaitz/web_base/public"})
+
 (defn- fingerprint-of [path]
   (nth (re-matches fingerprinted-shape path) 2))
 

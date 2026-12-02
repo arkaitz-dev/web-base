@@ -46,6 +46,10 @@
   :nav-probe {:extra-paths ["test"]
               :main-opts   ["-m" "dev.arkaitz.web-base.nav-probe"]}
 
+  ;; The minifier's output for test/browser/css-check.mjs: `clojure -M:css-probe <dir>`.
+  :css-probe {:extra-paths ["test"]
+              :main-opts   ["-m" "dev.arkaitz.web-base.css-probe"]}
+
   :dev {:extra-paths ["dev" "demo/src" "demo/resources"]
         :extra-deps  {metosin/reitit-malli           {:mvn/version "0.10.1"}
                       metosin/malli                  {:mvn/version "0.20.1"}

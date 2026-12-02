@@ -1,0 +1,8 @@
+/* don't */ .t1 { color: red; } /* it's */ .t2 { color: blue; }
+/*/ .c3 { color: red; } /**/
+.t4 { color: green; }
+.t5 { margin: 1px/* c */2px; }
+.t6 { background: url(x.png)/* c */no-repeat; }
+@media screen and/**/(min-width: 1px) { .t7 { color: red; } }
+.t8 { color: rgb/**/(1, 2, 3); }
+.t9 { color: red; }

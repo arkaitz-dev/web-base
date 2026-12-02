@@ -1,0 +1,11 @@
+.t1 { background: url(img/*.png); }
+.t2 { color: red; }
+.t3 { background: url(a/*b*/c.png); }
+.t4 { background: URL( x.png ); }
+.t5 { background: Url(y.png); }
+.t6 { background: url( "y z.png" ); }
+.t7 { background: url("a:b;c.png"); }
+.t8 { background: url(data:image/svg+xml;charset=utf8,%3Csvg%3E); }
+.t9 { background-image: -webkit-image-set(url(a.png) 1x, url(b.png) 2x); }
+@font-face { font-family: f ; src : url(x.woff2) format("woff2") , url(y.woff) ; unicode-range: U+0025-00FF , U+4?? ; }
+.t10 { color: blue; }

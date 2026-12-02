@@ -1,0 +1,455 @@
+(ns dev.arkaitz.web-base.optimise
+  "The build step behind `:asset-manifest` (since 0.30.0): run by a host's `build.clj`
+  before its uberjar, never at run time. For every stylesheet and script under the asset
+  roots it is given, it writes the file again under its fingerprinted name — a stylesheet
+  minified first — with a `.gz` and a `.br` beside it when they are smaller, and returns
+  the manifest from each served path to its fingerprinted one, written as EDN when asked.
+
+  It reads each root through `:classpath` in order, the first entry holding a file
+  winning, as the JVM would serve it; so a step that rewrites a library's file first —
+  writes it into `:out`, which comes first — is optimised in its rewritten form. Run it on
+  a clean `:out`: a fingerprinted file a previous build left there is never served, but it
+  is shipped."
+  (:require [clojure.java.io :as io]
+            [clojure.pprint :as pprint]
+            [clojure.string :as str]
+            [dev.arkaitz.web-base.assets :as assets])
+  (:import [java.io ByteArrayOutputStream File IOException]
+           [java.nio.file FileVisitOption LinkOption]
+           [java.util Locale]
+           [java.nio.file Files]
+           [java.util Arrays]
+           [java.util.concurrent TimeUnit]
+           [java.util.jar JarFile JarEntry]
+           [java.util.zip CRC32 Deflater GZIPInputStream]))
+
+;; --- CSS minification -----------------------------------------------------------------
+
+(defn- hex-digit? [c] (or (Character/isDigit (char c)) (<= (int \a) (int (Character/toLowerCase (char c))) (int \f))))
+(defn- css-space? [c] (contains? #{\space \tab \newline} c))
+
+(defn- lex
+  "`css` as tokens `[kind text]`: `:string` (quotes and escapes kept), `:url` (an
+  unquoted `url(…)` kept whole), `:comment`, `:space`, `:punct` (`{ } ; : , ( )`) and
+  `:text`, a run of anything else with its escapes — `\\:` is text, never a colon, and
+  the one space ending a hex escape stays with it."
+  [^String css]
+  (let [n (count css)]
+    (loop [i 0 out (transient [])]
+      (if (>= i n)
+        (persistent! out)
+        (let [c (.charAt css i)]
+          (cond
+            (and (= c \/) (< (inc i) n) (= \* (.charAt css (inc i))))
+            (let [end (str/index-of css "*/" (+ i 2))
+                  j   (if end (+ end 2) n)]
+              (recur (long j) (conj! out [:comment (subs css i j)])))
+
+            (or (= c \") (= c \'))
+            (let [j (loop [j (inc i)]
+                      (cond (>= j n) n
+                            (= \\ (.charAt css j)) (recur (min n (+ j 2)))
+                            (= c (.charAt css j)) (inc j)
+                            (= \newline (.charAt css j)) j
+                            :else (recur (inc j))))]
+              ;; A newline ends a string unclosed — a bad string, which a parser recovers
+              ;; from at that line. The newline stays as it is: joined to the next line as a
+              ;; space, and dropped beside a `;`, the string would run to the end of the sheet.
+              (if (and (< j n) (= \newline (.charAt css j)))
+                (recur (long (inc j)) (-> out (conj! [:string (subs css i j)]) (conj! [:text "\n"])))
+                (recur (long j) (conj! out [:string (subs css i j)]))))
+
+            (and (= (Character/toLowerCase c) \u) (<= (+ i 4) n)
+                 (.equalsIgnoreCase "url(" (subs css i (+ i 4)))
+                 (let [k (loop [k (+ i 4)] (if (and (< k n) (css-space? (.charAt css k))) (recur (inc k)) k))]
+                   (and (< k n) (not (#{\" \'} (.charAt css k))))))
+            (let [close (str/index-of css ")" (+ i 4))
+                  j     (if close (inc close) n)]
+              (recur (long j) (conj! out [:url (subs css i j)])))
+
+            (css-space? c)
+            (let [j (loop [j i] (if (and (< j n) (css-space? (.charAt css j))) (recur (inc j)) j))]
+              (recur (long j) (conj! out [:space (subs css i j)])))
+
+            (#{\{ \} \; \: \, \( \)} c)
+            (recur (inc i) (conj! out [:punct (str c)]))
+
+            :else
+            (let [j (loop [j i]
+                      (if (>= j n)
+                        j
+                        (let [d (.charAt css j)]
+                          (cond
+                            (= d \\)
+                            (if (and (< (inc j) n) (hex-digit? (.charAt css (inc j))))
+                              (let [h (loop [h (inc j)] (if (and (< h n) (< (- h j) 7) (hex-digit? (.charAt css h))) (recur (inc h)) h))]
+                                (recur (long (if (and (< h n) (css-space? (.charAt css h))) (inc h) h))))
+                              (recur (long (min n (+ j 2)))))
+                            (or (css-space? d) (#{\" \' \{ \} \; \: \, \( \)} d)
+                                (and (= d \/) (< (inc j) n) (= \* (.charAt css (inc j)))))
+                            j
+                            (and (> j i) (= (Character/toLowerCase d) \u) (<= (+ j 4) n)
+                                 (.equalsIgnoreCase "url(" (subs css j (+ j 4))))
+                            j
+                            :else (recur (inc j))))))]
+              (recur (long j) (conj! out [:text (subs css i j)])))))))))
+
+(defn- kept-comment? [[kind text]] (and (= kind :comment) (str/starts-with? text "/*!")))
+
+(defn- without-comments
+  "Comments dropped, but `/*! … */` kept; a comment between two pieces of text that would
+  otherwise run together — or between a word and a `(`, which would make it a function —
+  stays as an empty `/**/`, which keeps them two tokens."
+  [tokens]
+  (let [v (vec tokens)]
+    (into [] (keep-indexed
+              (fn [i [kind :as t]]
+                (cond (not= kind :comment) t
+                      (kept-comment? t) t
+                      (and (#{:text :string :url} (first (get v (dec i))))
+                           (let [next (get v (inc i))]
+                             (or (#{:text :string :url} (first next)) (= [:punct "("] next)))) [:text "/**/"]
+                      :else nil)))
+          v)))
+
+(defn- join-spaces
+  "Runs of spaces as one, and none at the ends."
+  [tokens]
+  (->> tokens
+       (partition-by #(= :space (first %)))
+       (mapcat #(if (= :space (ffirst %)) [[:space " "]] %))
+       (drop-while #(= :space (first %)))
+       reverse (drop-while #(= :space (first %))) reverse
+       vec))
+
+(def ^:private tight #{"{" "}" ";" ","})
+
+(defn- drop-spaces-by
+  "No space beside a token in `tight`."
+  [tokens]
+  (let [v (vec tokens)]
+    (into [] (keep-indexed
+              (fn [i [kind :as t]]
+                (when-not (and (= kind :space)
+                               (or (tight (second (get v (dec i)))) (tight (second (get v (inc i))))
+                                   (nil? (get v (dec i))) (nil? (get v (inc i)))))
+                  t)))
+          v)))
+
+(defn- custom-property-value?
+  "Whether `tokens`, a statement so far, is a custom property's name and colon: a `{`
+  after it opens a block inside its value, not a rule."
+  [tokens]
+  (let [[[kind text] & more] (drop-while #(#{:space :comment} (first %)) tokens)]
+    (and (= kind :text) (str/starts-with? text "--")
+         (= [:punct ":"] (first (drop-while #(= :space (first %)) more))))))
+
+(defn- statements
+  "`tokens` cut after every `{`, `;` and `}` outside parentheses and outside a block in a
+  custom property's value: preludes, declarations and block ends, each ending with its
+  terminator."
+  [tokens]
+  (loop [[t & more :as ts] tokens depth 0 braces 0 current [] out []]
+    (if (empty? ts)
+      (cond-> out (seq current) (conj current))
+      (let [p       (when (= :punct (first t)) (second t))
+            depth   (case p "(" (inc depth) ")" (max 0 (dec depth)) depth)
+            braces' (long (cond (and (= p "{") (or (pos? braces) (and (zero? depth) (custom-property-value? current)))) (inc braces)
+                          (and (= p "}") (pos? braces)) (dec braces)
+                          :else braces))
+            current (conj current t)]
+        (if (and (zero? depth) (zero? braces) (zero? braces') (#{"{" ";" "}"} p))
+          (recur more depth braces' [] (conj out current))
+          (recur more depth braces' current out))))))
+
+(defn- declaration-tight
+  "A statement that ends a declaration — by `;` or `}` — without the spaces around its
+  first colon outside parentheses: `color : red;` → `color:red;`. A prelude, ended by
+  `{`, keeps them, since `a :hover` and `a:hover` are different selectors."
+  [statement]
+  (if (= "{" (second (peek statement)))
+    statement
+    (let [colon (first (keep-indexed (fn [i [kind text]] (when (and (= kind :punct) (= text ":")) i))
+                                     (take-while #(not= [:punct "("] %) statement)))]
+      (if-not colon
+        statement
+        (let [before (subvec statement 0 colon)
+              after  (subvec statement (inc colon))
+              trim-end   (fn [ts] (vec (reverse (drop-while #(= :space (first %)) (reverse ts)))))
+              trim-start (fn [ts] (vec (drop-while #(= :space (first %)) ts)))]
+          (into (conj (trim-end before) [:punct ":"]) (trim-start after)))))))
+
+(defn- trim-spaces
+  "`tokens` without spaces at either end."
+  [tokens]
+  (->> tokens (drop-while #(= :space (first %))) reverse (drop-while #(= :space (first %))) reverse vec))
+
+(defn- first-colon
+  "Where a declaration's colon is: the first outside parentheses, or nil."
+  [tokens]
+  (first (keep-indexed (fn [i [kind text]] (when (and (= kind :punct) (= text ":")) i))
+                       (take-while #(not= [:punct "("] %) tokens))))
+
+(defn- kept-as-written?
+  "Whether an engine keeps this declaration's value as the text it was written in — a
+  custom property's, or one holding `var()`, which is parsed only once substituted — so
+  that its spaces are part of what a script reads back and are left as they are."
+  [tokens colon]
+  (or (str/starts-with? (str (second (first (remove #(#{:space :comment} (first %)) (subvec tokens 0 colon))))) "--")
+      (some (fn [[[kind text] after]]
+              (and (= kind :text) (str/ends-with? (.toLowerCase ^String text Locale/ROOT) "var") (= [:punct "("] after)))
+            (partition 2 1 tokens))))
+
+(defn- minify-statement
+  "One statement as `minify-css` writes it: a prelude or a declaration with its runs of
+  space as one, none beside `{ } ; ,` nor around a declaration's colon — except a value
+  `kept-as-written?`, which is only trimmed."
+  [statement]
+  (let [end        (peek statement)
+        terminated (#{[:punct "{"] [:punct ";"] [:punct "}"]} end)
+        body       (trim-spaces (if terminated (pop statement) statement))
+        colon      (when-not (= end [:punct "{"]) (first-colon body))]
+    (if (and colon (kept-as-written? body colon))
+      ;; One token, so no pass after this one reaches inside the value.
+      (cond-> [[:text (apply str (map second (-> (join-spaces (subvec body 0 colon)) (conj [:punct ":"])
+                                                  (into (trim-spaces (subvec body (inc colon)))))))]]
+        terminated (conj end))
+      (declaration-tight (cond-> (drop-spaces-by (join-spaces body)) terminated (conj end))))))
+
+(defn- without-last-semicolon
+  "No `;` right before a `}`, nor an empty `;` after another."
+  [tokens]
+  (let [v (vec tokens)]
+    (into [] (keep-indexed
+              (fn [i t]
+                (when-not (and (= t [:punct ";"])
+                               (let [nxt (second (get v (inc i)))]
+                                 (or (= nxt "}") (= nxt ";"))))
+                  t)))
+          v)))
+
+(defn minify-css
+  "`css` without its comments (a `/*! … */` stays), its runs of whitespace as one space,
+  none beside `{ } ; ,` nor around a declaration's colon, and no `;` before a `}`.
+  Strings, unquoted `url(…)` and escapes pass untouched, and every other space stays: in
+  `calc(1px + 2px)` or `@media screen and (…)` it is part of the meaning. A custom
+  property's value, or one holding `var()`, keeps its spaces: an engine keeps it as text.
+  Judged by real engines against a corpus of traps (test/browser/css-check.mjs); CSS
+  that is not valid is minified as its own errors allow — an unclosed string still ends
+  at its line."
+  ^String [^String css]
+  ;; As a parser reads it: CRLF, CR and FF are each one newline, so an escape or a string
+  ;; ends where the engine's would.
+  (->> (lex (str/replace css #"\r\n|\r|\f" "\n"))
+       without-comments
+       statements
+       (mapcat minify-statement)
+       without-last-semicolon
+       (map second)
+       (apply str)))
+
+;; --- Compression ----------------------------------------------------------------------
+
+(defn gzip-bytes
+  "`bytes` as gzip at the highest compression, with no name and no time in the header, so
+  the same bytes always compress the same."
+  ^bytes [^bytes bytes]
+  (let [deflater (Deflater. Deflater/BEST_COMPRESSION true)
+        out      (ByteArrayOutputStream.)
+        buf      (byte-array 8192)
+        crc      (doto (CRC32.) (.update bytes))
+        le32     (fn [^long v] (doseq [s [0 8 16 24]] (.write out (int (bit-and (bit-shift-right v s) 0xff)))))]
+    (try
+      (.write out (byte-array (map unchecked-byte [0x1f 0x8b 8 0 0 0 0 0 2 0xff])))
+      (.setInput deflater bytes)
+      (.finish deflater)
+      (loop [] (when-not (.finished deflater)
+                 (.write out buf 0 (.deflate deflater buf))
+                 (recur)))
+      (le32 (.getValue crc))
+      (le32 (bit-and (alength bytes) 0xffffffff))
+      (.toByteArray out)
+      (finally (.end deflater)))))
+
+(defn- gunzip ^bytes [^bytes b]
+  (with-open [in (GZIPInputStream. (io/input-stream b)) out (ByteArrayOutputStream.)]
+    (io/copy in out) (.toByteArray out)))
+
+(def default-timeout-ms
+  "How long one `brotli` run may take before it is killed: the largest asset of the set
+  compresses in well under a second, so a run still going after this has hung."
+  60000)
+
+(defn- exec!
+  "Runs `command` with stdout to `out-file`, within `timeout-ms`; throws naming the command
+  when it cannot start, outlives its deadline (it is killed), or exits other than 0."
+  [command ^File out-file timeout-ms]
+  (let [err (File/createTempFile "wb-optimise" ".err")]
+    (try
+      (let [^Process process (try (-> (ProcessBuilder. ^java.util.List command)
+                             (.redirectOutput out-file)
+                             (.redirectError err)
+                             (.start))
+                         (catch IOException e
+                           (throw (ex-info (str "web-base optimise: cannot run " (first command)
+                                                " — a release build needs brotli on the PATH or :brotli naming it: "
+                                                (.getMessage e))
+                                           {:command command} e))))]
+        (when-not (.waitFor process timeout-ms TimeUnit/MILLISECONDS)
+          (.destroyForcibly process)
+          (throw (ex-info (str "web-base optimise: " (first command) " ran past " timeout-ms " ms and was killed")
+                          {:command command})))
+        (when-not (zero? (.exitValue process))
+          (throw (ex-info (str "web-base optimise: " (str/join " " command) " exited " (.exitValue process) ": "
+                               (str/trim (slurp err)))
+                          {:command command}))))
+      (finally (.delete err)))))
+
+(defn brotli-bytes
+  "`bytes` through the `brotli` program at quality 11, decoded back by the same program
+  and refused unless they come back whole."
+  ^bytes [brotli ^bytes bytes timeout-ms]
+  (let [made (atom [])
+        temp (fn [ext] (let [f (File/createTempFile "wb-optimise" ext)] (swap! made conj f) f))]
+    (try
+      (let [^File in (temp ".in") ^File br (temp ".br") ^File dec (temp ".dec")]
+      (with-open [o (io/output-stream in)] (.write o bytes))
+      (exec! [brotli "-q" "11" "-c" (str in)] br timeout-ms)
+      (exec! [brotli "-d" "-c" (str br)] dec timeout-ms)
+      (let [encoded (Files/readAllBytes (.toPath br))]
+        (when-not (Arrays/equals bytes (Files/readAllBytes (.toPath dec)))
+          (throw (ex-info (str "web-base optimise: " brotli " does not give back the bytes it compressed") {})))
+        encoded))
+      (finally (run! #(.delete ^File %) @made)))))
+
+;; --- Reading the roots ----------------------------------------------------------------
+
+(defn- optimised? [rel] (and (re-find #"\.(css|js)$" rel) (nil? (assets/logical-path (str "/" rel)))))
+
+(defn- checked-rel
+  "`rel`, a path under a root, refused when a segment of it would leave that root or
+  `:out` — `..`, `.`, an empty one — or it holds a backslash."
+  [rel where]
+  (when (or (str/includes? rel "\\") (some #{"" "." ".."} (str/split rel #"/" -1)))
+    (throw (ex-info (str "web-base optimise: " where " names " (pr-str rel) ", which is no path under its root")
+                    {:entry where :rel rel})))
+  rel)
+
+(defn- files-under
+  "`{rel bytes}` of the stylesheets and scripts under `root` in one classpath entry, a
+  directory or a jar."
+  [^File entry ^String root]
+  (cond
+    (.isDirectory entry)
+    (let [dir (io/file entry root)
+          base (.toPath dir)]
+      (if-not (.isDirectory dir)
+        {}
+        ;; Links are followed, and a cycle of them is refused rather than walked forever.
+        (try
+          (with-open [paths (Files/walk base (into-array FileVisitOption [FileVisitOption/FOLLOW_LINKS]))]
+            (into {} (for [^java.nio.file.Path f (iterator-seq (.iterator paths))
+                           :when (Files/isRegularFile f (make-array LinkOption 0))
+                           :let [rel (str/replace (str (.relativize base f)) File/separator "/")]
+                           :when (optimised? rel)]
+                       [(checked-rel rel (str entry)) (Files/readAllBytes f)])))
+          (catch java.io.UncheckedIOException e
+            (throw (ex-info (str "web-base optimise: cannot read " dir ": " (.getMessage e)) {:entry (str entry)} e)))
+          (catch IOException e
+            (throw (ex-info (str "web-base optimise: cannot read " dir ": " (.getMessage e)) {:entry (str entry)} e))))))
+
+    (and (.isFile entry) (str/ends-with? (.getName entry) ".jar"))
+    (with-open [^JarFile jar (try (JarFile. entry)
+                         (catch IOException e
+                           (throw (ex-info (str "web-base optimise: cannot read " entry ": " (.getMessage e)) {:entry (str entry)} e))))]
+      (let [prefix (str root "/")]
+        (into {} (for [^JarEntry e (enumeration-seq (.entries jar))
+                       :let [name (.getName e)]
+                       :when (and (not (.isDirectory e)) (str/starts-with? name prefix))
+                       :let [rel (subs name (count prefix))]
+                       :when (optimised? rel)]
+                   [(checked-rel rel (str entry "!" name)) (with-open [in (.getInputStream jar e)] (.readAllBytes in))]))))
+
+    :else {}))
+
+(defn- files-of
+  "`{rel bytes}` under `root` across `classpath`, the first entry holding a path winning."
+  [classpath root]
+  (reduce (fn [acc entry] (merge (files-under (io/file entry) root) acc)) {} classpath))
+
+(defn- root-present?
+  "Whether any entry of `classpath` holds anything under `root` — a stylesheet or not."
+  [classpath ^String root]
+  (some (fn [^File entry]
+          (cond (.isDirectory entry) (.isDirectory (io/file entry root))
+                (and (.isFile entry) (str/ends-with? (.getName entry) ".jar"))
+                (with-open [jar (JarFile. entry)]
+                  (let [prefix (str root "/")]
+                    (boolean (some #(str/starts-with? (.getName ^JarEntry %) prefix) (enumeration-seq (.entries jar))))))
+                :else false))
+        classpath))
+
+;; --- The step -------------------------------------------------------------------------
+
+(defn- write! [^File f ^bytes b]
+  (io/make-parents f)
+  (with-open [o (io/output-stream f)] (.write o b)))
+
+(defn optimise!
+  "Optimises every stylesheet and script under `:roots` — `[{:path \"/ui/\" :root
+  \"classpath/prefix\"}]`, the base's own being `assets/base-root` — read through
+  `:classpath` (directories and jars, `:out` first), into `:out`, and answers the
+  manifest. `:manifest`, a path under `:out`, also writes it there as EDN. `:brotli` names
+  the program (\"brotli\" by default), `:timeout-ms` bounds each run of it.
+
+  Before answering it checks its own output as the base checks a manifest at boot."
+  [{:keys [roots classpath out manifest brotli timeout-ms]
+    :or   {brotli "brotli" timeout-ms default-timeout-ms}}]
+  (doseq [{:keys [path root] :as r} roots]
+    (when-not (and (string? path) (re-matches #"/(?:[^/\\]+/)*" path))
+      (throw (ex-info (str "web-base optimise: a root's :path starts and ends with / — " (pr-str r)) {:root r})))
+    (when-not (and (string? root) (re-matches #"[^/\\]+(?:/[^/\\]+)*" root) (not-any? #{"." ".."} (str/split root #"/")))
+      (throw (ex-info (str "web-base optimise: a root's :root is a classpath prefix with no / at its ends — " (pr-str r)) {:root r}))))
+  (let [out     (io/file out)
+        entries (cons out (remove #(= (.getCanonicalFile (io/file %)) (.getCanonicalFile out)) (map io/file classpath)))
+        sources (into {} (for [{:keys [root]} roots] [root (files-of entries root)]))
+        ;; A root may hold no stylesheet or script — images alone, fonts — but one with
+        ;; nothing at all is misspelt, and would ship its files unoptimised in silence.
+        _       (doseq [{:keys [root] :as r} roots]
+                  ;; Not in :out alone: what a previous build left there is no source.
+                  (when-not (or (seq (get sources root)) (root-present? (rest entries) root))
+                    (throw (ex-info (str "web-base optimise: nothing under " root " on the classpath — a misspelt root"
+                                         " would ship its files unoptimised")
+                                    {:root r}))))
+        result (into (sorted-map)
+                     (for [{:keys [path root]} roots
+                           [rel ^bytes bytes] (sort-by key (get sources root))
+                           :let [^bytes final (if (str/ends-with? rel ".css")
+                                         (.getBytes (minify-css (String. bytes "UTF-8")) "UTF-8")
+                                         bytes)
+                                 fp    (assets/fingerprint final)
+                                 frel  (assets/fingerprinted-path rel fp)
+                                 file  (io/file out root frel)]]
+                       (do (write! file final)
+                           (let [gz (gzip-bytes final)]
+                             (when-not (Arrays/equals final (gunzip gz))
+                               (throw (ex-info (str "web-base optimise: the gzip of " rel " does not decode to it") {})))
+                             (when (< (alength gz) (alength final)) (write! (io/file out root (str frel ".gz")) gz)))
+                           (let [br (brotli-bytes brotli final timeout-ms)]
+                             (when (< (alength br) (alength final)) (write! (io/file out root (str frel ".br")) br)))
+                           [(str path rel) (str path frel)])))
+        ;; What this step wrote is read from :out; a logical path the check only needs to
+        ;; find among the sources it read.
+        resource-of (fn [uri]
+                      (some (fn [{:keys [path root]}]
+                              (when (str/starts-with? uri path)
+                                (let [rel (subs uri (count path))
+                                      f   (io/file out root rel)]
+                                  (cond (.isFile f)                    (io/as-url f)
+                                        (contains? (get sources root) rel) (io/as-url (io/file root rel))))))
+                            roots))]
+    (assets/check-manifest! result resource-of)
+    (when manifest
+      (let [^String edn (with-out-str (pprint/pprint result))]
+        (write! (io/file out manifest) (.getBytes edn "UTF-8"))))
+    result))

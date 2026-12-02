@@ -51,6 +51,7 @@
             [reitit.ring :as ring]
             [reitit.ring.coercion :as coercion]
             [ring.util.codec :as codec]
+            [ring.util.mime-type :as mime]
             [ring.middleware.not-modified :as not-modified]
             [ring.middleware.multipart-params :as multipart]
             [ring.middleware.params :as params]
@@ -529,8 +530,57 @@
             (render datum request))
         response))))
 
+(defn- coding-weights
+  "The codings an `Accept-Encoding` value names, each with its weight, as RFC 9110 §12.5.3
+  reads it: names compared case-insensitively, `q` from 0 to 1, a weight that does not parse
+  counted as 0, so a malformed offer refuses rather than accepts."
+  [header]
+  (into {} (for [part (str/split (str header) #",")
+                 :let [[coding & params] (map str/trim (str/split part #";"))
+                       coding (.toLowerCase (str coding) Locale/ROOT)
+                       q (some (fn [p] (when-let [[_ v] (re-matches #"(?i)q\s*=\s*(\S+)" p)] v)) params)
+                       w (if q (or (parse-double q) 0.0) 1.0)]
+                 :when (seq coding)]
+             [coding (if (<= 0.0 w 1.0) w 0.0)])))
+
+(defn- preferred-coding
+  "Which of `available` (\"br\", \"gzip\") `header` accepts best, br first on equal weight;
+  nil for none, the file as it is. `*` weighs every coding the header does not name."
+  [header available]
+  (when header
+    (let [weights (coding-weights header)
+          weight #(get weights % (get weights "*" 0.0))]
+      (->> ["br" "gzip"] (filter available) (filter #(pos? (weight %)))
+           (sort-by #(- (weight %))) first))))
+
+(def ^:private variant-extension {"br" ".br" "gzip" ".gz"})
+
+(defn- precompressed
+  "`handler`, answering a file that has a precompressed sibling under the same root —
+  `F.br`, `F.gz`, written by a build — with the one the request's `Accept-Encoding` takes
+  best: its bytes, `Content-Encoding`, and the original's `Content-Type`. Every answer for
+  such a file, the original's too, carries `Vary: Accept-Encoding`, so a shared cache keeps
+  one per coding; a file without siblings is answered as before, with no `Vary`. A request
+  that accepts neither gets the file itself, never a 406."
+  [handler {:keys [path root]}]
+  (fn [request]
+    (let [uri  (:uri request)
+          rel  (when (and path root (str/starts-with? uri path) (not (str/includes? uri "..")))
+                 (str/replace (subs uri (count path)) #"^/" ""))
+          here (fn [coding] (when (and rel (seq rel) (io/resource (str root "/" rel (variant-extension coding)))) coding))
+          available (set (keep here ["br" "gzip"]))]
+      (if (empty? available)
+        (handler request)
+        (let [coding (preferred-coding (get-in request [:headers "accept-encoding"]) available)
+              answer (if coding
+                       (some-> (handler (assoc request :uri (str uri (variant-extension coding))))
+                               (assoc-in [:headers "Content-Encoding"] coding)
+                               (assoc-in [:headers "Content-Type"] (or (mime/ext-mime-type uri) "application/octet-stream")))
+                       (handler request))]
+          (some-> answer (assoc-in [:headers "Vary"] "Accept-Encoding")))))))
+
 (defn- asset-handler [options render]
-  (refusing-unread (revalidated (unchanged-exactly (dated (ring/create-resource-handler options)))) render))
+  (refusing-unread (revalidated (unchanged-exactly (dated (precompressed (ring/create-resource-handler options) options)))) render))
 
 (defn- with-assets
   "Assets first — the base's `/wb/` before any other, so nothing can shadow the base's

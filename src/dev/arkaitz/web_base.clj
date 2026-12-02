@@ -32,7 +32,8 @@
   The default handler runs outside router middleware, so the request id, the
   session and the security headers reach it from the outer stack while errors
   render on their own."
-  (:require [dev.arkaitz.web-base.error :as error]
+  (:require [dev.arkaitz.web-base.assets :as assets]
+            [dev.arkaitz.web-base.error :as error]
             [dev.arkaitz.web-base.gate :as gate]
             [dev.arkaitz.web-base.htmx :as htmx]
             [dev.arkaitz.web-base.i18n :as i18n]
@@ -48,6 +49,7 @@
             [clojure.string :as str]
             [clojure.tools.logging :as tools-log]
             [reitit.core :as r]
+            [reitit.impl :as impl]
             [reitit.ring :as ring]
             [reitit.ring.coercion :as coercion]
             [ring.util.codec :as codec]
@@ -579,8 +581,62 @@
                        (handler request))]
           (some-> answer (assoc-in [:headers "Vary"] "Accept-Encoding")))))))
 
-(defn- asset-handler [options render]
-  (refusing-unread (revalidated (unchanged-exactly (dated (precompressed (ring/create-resource-handler options) options)))) render))
+(def ^:private immutable
+  "A fingerprinted path names its bytes: another version is another path, so a browser
+  keeps it a year and never asks."
+  "public, max-age=31536000, immutable")
+
+(defn- fingerprinted
+  "`handler`, answering a path of the manifest's `served` set `immutable` when it finds
+  the file (a 200, or a 304 for it), and leaving any other path whose last segment carries
+  a fingerprint before its extension unanswered — a file a previous build left behind is
+  not the one the manifest names. The path is read decoded, as the resource handler finds
+  the file by it: `%2e` is a dot. Without a manifest, `handler` itself."
+  [handler served]
+  (if (empty? served)
+    handler
+    (fn [request]
+      (let [uri (impl/url-decode (:uri request))]
+        (cond (contains? served uri)    (let [response (handler request)]
+                                          (cond-> response
+                                            (#{200 304} (:status response)) (assoc-in [:headers "Cache-Control"] immutable)))
+              (assets/logical-path uri) nil
+              :else                     (handler request))))))
+
+(defn- asset-handler [options served render]
+  (refusing-unread (revalidated (fingerprinted (unchanged-exactly (dated (precompressed (ring/create-resource-handler options) options)))
+                                               served))
+                   render))
+
+(defn- static-options
+  "The host's `:static` as the base serves it — at `/` from `public` unless it says
+  otherwise, reitit's own default root, spelt here so the manifest check reads the root
+  the handler serves."
+  [static]
+  (merge {:path "/" :root "public"} static))
+
+(defn- asset-roots
+  "Every root the base serves files from, in the order it asks them."
+  [assets static]
+  (concat [base-asset-options] assets (when static [(static-options static)])))
+
+(defn- check-static-readable!
+  "A manifest is checked against the bytes the base reads from `:root`; a `:static` that
+  finds its files through a `:loader` or `:paths` could serve others as `immutable`."
+  [manifest static]
+  (when-let [k (and (map? manifest) (seq manifest) (some #(when (contains? static %) %) [:loader :paths]))]
+    (throw (ex-info (str "web-base: :asset-manifest cannot be checked against a :static with " k
+                         " — the base reads the files of its :root")
+                    {:config-key [:static k]}))))
+
+(defn- resource-of
+  "The classpath resource the base serves at `uri` from one of `roots`, or nil."
+  [roots uri]
+  (some (fn [{:keys [path root]}]
+          (when (and (str/starts-with? uri path) (not (str/includes? uri "..")))
+            (let [rel (str/replace (subs uri (count path)) #"^/" "")]
+              (when (seq rel) (io/resource (str root "/" rel))))))
+        roots))
 
 (defn- with-assets
   "Assets first — the base's `/wb/` before any other, so nothing can shadow the base's
@@ -589,14 +645,14 @@
   conditional GETs with a 304: the resource handlers emit `Last-Modified` and nothing
   else honoured it, so every page load re-sent htmx whole. Every asset is revalidated on
   each load (`revalidated`). `render` answers an asset request the body limit refused."
-  [assets static sessionless render app]
+  [assets static served sessionless render app]
   (apply ring/routes
-         (remove nil? [(asset-handler base-asset-options render)
+         (remove nil? [(asset-handler base-asset-options served render)
                        (when (seq assets)
-                         (apply ring/routes (map #(asset-handler % render) assets)))
+                         (apply ring/routes (map #(asset-handler % served render) assets)))
                        sessionless
                        (when static
-                         (asset-handler (merge {:path "/"} static) render))
+                         (asset-handler (static-options static) served render))
                        app])))
 
 (defn- other-origin?
@@ -720,12 +776,14 @@
     (throw (ex-info (str "web-base: script " twice " is given twice") {:config-key [:scripts twice]}))))
 
 (defn- wrap-page-assets
-  "Puts `:wb/stylesheets` and `:wb/site-scripts` on every request — each only when there
-  is one — outermost, so the shell loads them on a page and on an error page alike."
-  [handler stylesheets scripts]
+  "Puts `:wb/stylesheets`, `:wb/site-scripts` and `:wb/asset-paths` — the manifest — on
+  every request, each only when there is one, outermost, so the shell links them on a page
+  and on an error page alike."
+  [handler stylesheets scripts manifest]
   (let [extra (cond-> {}
                 (seq stylesheets) (assoc :wb/stylesheets (vec stylesheets))
-                (seq scripts)     (assoc :wb/site-scripts (vec scripts)))]
+                (seq scripts)     (assoc :wb/site-scripts (vec scripts))
+                (seq manifest)    (assoc :wb/asset-paths manifest))]
     (if (empty? extra)
       handler
       (fn [request] (handler (merge request extra))))))
@@ -797,6 +855,12 @@
                   own and before a route's `:wb/scripts`, under the CSP nonce; being on
                   every page, they never stop a `wb/link` swap (optional, since 0.25.0)
     :plugins      values that contribute these same keys, merged by `expand` (optional)
+    :asset-manifest  `{\"/ui/kit.css\" \"/ui/kit.<fingerprint>.css\"}`, written by a build
+                  (`dev.arkaitz.web-base.assets`): each fingerprinted path is served
+                  `immutable` and linked by the shell in place of its logical one, and any
+                  other fingerprinted name is not served; checked here against the bytes
+                  served, so a manifest from another build refuses to start (optional, since
+                  0.30.0)
 
   Unknown keys are the host's own business — all but the names above, `:assets`,
   `:stylesheets` and `:plugins` among them since 0.11.0, `:scripts` since 0.25.0. Inside the maps the base owns —
@@ -805,7 +869,7 @@
   here, at construction."
   [config]
   (let [{:keys [routes coercion subject-fn login-path static error-layout i18n security csrf sessionless
-                max-body-bytes assets stylesheets scripts]
+                max-body-bytes assets stylesheets scripts asset-manifest]
          :as   config} (plugin/expand config)]
   (require-key! config :routes)
   (require-key! config :session)
@@ -838,6 +902,8 @@
     (check-login-path! router login-path)
     (check-assets! assets stylesheets router sessionless)
     (check-site-scripts! scripts)
+    (check-static-readable! asset-manifest static)
+    (assets/check-manifest! asset-manifest (partial resource-of (asset-roots assets static)))
     (let [body-limit    (or max-body-bytes security/default-max-body-bytes)
           multipart-for (multipart-spec router body-limit)]
     ;; The router rides on the handler's metadata, where `reitit.ring/get-router` and
@@ -860,7 +926,7 @@
         ;; base's rendered 500, not a raw exception at the adapter. Outside i18n, so it
         ;; renders without a negotiated locale.
         ((:wrap (error/middleware bare-error)))
-        (->> (with-assets assets static (sessionless-handler sessionless bare-error) bare-error))
+        (->> (with-assets assets static (set (vals asset-manifest)) (sessionless-handler sessionless bare-error) bare-error))
         ;; Outside the assets and the sessionless routes, so no path reads a body the
         ;; limit has not seen. A body read past it throws the 413 datum wherever it is
         ;; read, and the error boundary around the reader renders it. A declared length
@@ -872,7 +938,7 @@
         (cond-> (:proxy-hops security) (security/wrap-proxy (:proxy-hops security)))
         (security/wrap-headers security)
         (log/wrap-request-id (logged-path router))
-        (wrap-page-assets stylesheets scripts)
+        (wrap-page-assets stylesheets scripts asset-manifest)
         (with-meta {::r/router router}))))))
 
 (def translator

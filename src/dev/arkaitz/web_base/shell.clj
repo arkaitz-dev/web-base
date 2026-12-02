@@ -27,7 +27,8 @@
   0.22.0); a `<script>` the host writes into `:head` itself needs its own `nonce`. The
   config's `:scripts` and its plugins' (since 0.25.0) load before both, on every page:
   every page has them in its head, so they never make the page its own, and a
-  `wb/link` swap of it stays a swap.
+  `wb/link` swap of it stays a swap. Every stylesheet and script the shell links is linked
+  at its fingerprinted path when the config's `:asset-manifest` names one (since 0.30.0).
 
   The token goes on `<body>` only when the page uses it: when the rendered body
   carries an htmx attribute (`hx-…` or `data-hx-…`), or when its content already
@@ -74,6 +75,12 @@
   (or (get header-classes width)
       (throw (ex-info "web-base: :header-width is one of :full, :aligned or :measure" {:slot :header-width :value width}))))
 
+(defn- served-as
+  "`path` as the page links it: its fingerprinted path when the config's
+  `:asset-manifest` has one, itself otherwise."
+  [request path]
+  (get (:wb/asset-paths request) path path))
+
 (defn page
   [{:keys [lang title head scripts header header-width nav aside content footer request] who :identity}]
   (render/check-scripts! scripts [:scripts])
@@ -95,10 +102,10 @@
       [:meta {:charset "utf-8"}]
       [:meta {:name "viewport" :content "width=device-width, initial-scale=1"}]
       (when title [:title title])
-      [:link {:rel "stylesheet" :href css-path}]
-      (for [href (:wb/stylesheets request)] [:link {:rel "stylesheet" :href href}])
+      [:link {:rel "stylesheet" :href (served-as request css-path)}]
+      (for [href (:wb/stylesheets request)] [:link {:rel "stylesheet" :href (served-as request href)}])
       (for [src (distinct (concat [htmx-path nav-path] (:wb/site-scripts request) (:wb/scripts request) scripts))]
-        [:script (cond-> {:src src :defer true} nonce (assoc :nonce nonce))])
+        [:script (cond-> {:src (served-as request src) :defer true} nonce (assoc :nonce nonce))])
       head]
      [:body (cond-> {} token (assoc (keyword "hx-headers:inherited") (csrf-headers token)))
       (h/raw body)]]))

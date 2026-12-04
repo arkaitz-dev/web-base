@@ -1,9 +1,9 @@
 (ns dev.arkaitz.web-base.plugin-scripts-test
   "A plugin's `:scripts`, and the config's (since 0.25.0): local paths under the plugin's
-  own asset root, loaded by the shell on every page after the base's scripts and before
-  the route's, under the response's CSP nonce, each once — and, being on every page,
-  never making a page its own, so a whole-page htmx GET still gets the document. Every
-  literal was measured once through the stack and typed here."
+  own asset root, loaded by the shell on every page after the base's scripts, under the
+  response's CSP nonce, each once — the only scripts a page loads (since 0.31.0), so a
+  whole-page htmx GET gets what a navigation gets. Every literal was measured once
+  through the stack and typed here."
   (:require [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [dev.arkaitz.web-base :as wb]
@@ -32,16 +32,13 @@
 
 (def ^:private app
   (wb/handler {:routes       [["" {:wb/layouts [shell/page]}
-                               ["/" {:get (fn [_] {:status 200 :body [:p "hi"]})}]
-                               ["/route" {:wb/scripts ["/js/r.js" "/a/1.js"]
-                                          :get (fn [_] {:status 200 :body [:p "r"] :wb/slots {:scripts ["/js/s.js"]}})}]]]
+                               ["/" {:get (fn [_] {:status 200 :body [:p "hi"]})}]]]
                :session      {:key KEY}
                :security     {:csp CSP}
                :error-layout shell/page
                :scripts      ["/host.js"]
                :plugins      plugins}))
 
-(defn- full [request] (-> request (mock/header "HX-Request" "true") (mock/header "HX-Request-Type" "full")))
 
 (defn- tags [nonce srcs]
   (apply str (for [src srcs] (str "<script defer nonce=\"" nonce "\" src=\"" src "\"></script>"))))
@@ -96,7 +93,9 @@
   (is (= ["/a/1.js" "/a/2.js" "/b/1.js" "/host.js"]
          (:scripts (plugin/expand {:routes [] :scripts ["/host.js"] :plugins plugins})))))
 
-(deftest every-shell-page-loads-the-site-scripts-after-the-bases-and-before-the-routes--under-its-nonce--each-once
+(defn- script-tags [response] (apply str (re-seq #"<script[^>]*></script>" (str (:body response)))))
+
+(deftest every-shell-page-loads-the-site-scripts-after-the-bases--the-plugins-then-the-hosts--under-its-nonce--each-once--on-an-error-page-too
   (let [r (app (mock/request :get "/"))
         n (nonce-of r)]
     (is (= 200 (:status r)) "witness: the page was served")
@@ -105,26 +104,50 @@
                 "<link href=\"/wb/wb.css\" rel=\"stylesheet\">"
                 (tags n ["/wb/htmx.min.js" "/wb/nav.js" "/a/1.js" "/a/2.js" "/b/1.js" "/host.js"]))
            (head-of r))
-        "a page with no scripts of its own: the base's, the plugins' in order, the host's, each under the nonce"))
-  (let [r (app (mock/request :get "/route"))
-        n (nonce-of r)]
-    (is (= (str "<meta charset=\"utf-8\"><meta content=\"width=device-width, initial-scale=1\" name=\"viewport\">"
-                "<link href=\"/wb/wb.css\" rel=\"stylesheet\">"
-                (tags n ["/wb/htmx.min.js" "/wb/nav.js" "/a/1.js" "/a/2.js" "/b/1.js" "/host.js" "/js/r.js" "/js/s.js"]))
-           (head-of r))
-        "before the route's and the slot's; /a/1.js, also the route's, loaded once"))
+        "the head: the base's scripts, the plugins' in order, the host's, each under the nonce")
+    (is (= 6 (count (re-seq #"nonce=\"" (:body r)))) "no nonce anywhere but on those six scripts"))
   (let [r (app (mock/request :get "/nope"))]
     (is (= 404 (:status r)) "witness: an error page")
-    (is (str/includes? (head-of r) (tags (nonce-of r) ["/wb/nav.js" "/a/1.js" "/a/2.js" "/b/1.js" "/host.js"]))
-        "the error page drawn with the shell loads them too")))
+    (is (string? (nonce-of r)) "witness: the error page carries a CSP nonce")
+    (is (= (tags (nonce-of r) ["/wb/htmx.min.js" "/wb/nav.js" "/a/1.js" "/a/2.js" "/b/1.js" "/host.js"]) (script-tags r))
+        "the error page drawn with the shell loads exactly the same scripts"))
+  (let [again (wb/handler {:routes [["/" {:wb/layouts [shell/page] :get (fn [_] {:status 200 :body [:p "hi"]})}]]
+                           :session {:key KEY} :security {:csp CSP} :scripts ["/wb/nav.js" "/host.js"]})
+        r     (again (mock/request :get "/"))]
+    (is (string? (nonce-of r)) "witness: the CSP header carries a nonce")
+    (is (= (tags (nonce-of r) ["/wb/htmx.min.js" "/wb/nav.js" "/host.js"]) (script-tags r))
+        "a config script that is also the base's is linked once, at the base's place")))
 
-(deftest site-scripts-keep-a-page-swappable--a-routes-own-scripts-still-redirect
-  (is (str/includes? (:body (app (mock/request :get "/"))) "src=\"/a/1.js\"") "witness: / loads a plugin's script")
-  (let [r (app (full (mock/request :get "/")))]
-    (is (nil? (get-in r [:headers "HX-Redirect"])) "a whole-page swap of / is not redirected")
-    (is (= 200 (:status r)) "it is answered")
-    (is (str/starts-with? (:body r) "<!DOCTYPE html>\n<html>") "with the document")
-    (is (str/includes? (:body r) "<main class=\"wb-main\" tabindex=\"-1\"><p>hi</p></main>") "whose <main> htmx takes"))
-  (testing "control: the same app redirects a page with a route's scripts"
-    (let [r (app (full (mock/request :get "/route")))]
-      (is (= [200 "" "/route"] [(:status r) (:body r) (get-in r [:headers "HX-Redirect"])])))))
+(defn- nonce-free
+  "The response as a test compares it: what differs per request read as N — its CSP nonce,
+  in the body and in the CSP header, and its request id."
+  [r]
+  (let [n (nonce-of r)]
+    [(:status r)
+     (-> (:headers r) (update "Content-Security-Policy" #(str/replace % n "N")) (assoc "X-Request-Id" "N"))
+     (str/replace (:body r) n "N")]))
+
+(deftest a-followed-link-to-a-page-with-site-scripts-gets-what-a-navigation-gets--and-a-fragment-request-gets-no-head
+  (let [plain (app (mock/request :get "/"))
+        link  (app (reduce-kv mock/header (mock/request :get "/") {"HX-Request" "true" "HX-Request-Type" "full" "HX-Target" "main"}))
+        frag  (app (reduce-kv mock/header (mock/request :get "/") {"HX-Request" "true" "HX-Request-Type" "partial"}))]
+    (is (every? #(and (string? (nonce-of %)) (string? (get-in % [:headers "X-Request-Id"]))) [plain link]) "witness: both pages carry a CSP nonce and a request id, the two things normalised")
+    (is (str/includes? (:body link) "src=\"/a/1.js\"") "witness: the page loads a plugin's script")
+    (is (= [200 "<p>hi</p>"] [(:status frag) (:body frag)])
+        "control: a fragment request is answered without head or scripts, so these headers reach the stack and change its answer")
+    (is (= (nonce-free plain) (nonce-free link))
+        "a followed link — a whole-page htmx GET into <main> — gets the navigation's status, headers and document, its nonce and request id aside")))
+
+(deftest a-route-or-a-slot-still-naming-scripts-of-its-own-builds--and-its-page-loads-what-a-plain-page-loads
+  ;; Both keys went in 0.31.0 and neither is refused, as the CHANGELOG says: a host that
+  ;; upgrades without moving them boots, and its page is the plain one.
+  (let [page  (fn [slots] (fn [_] {:status 200 :body [:p "hi"] :wb/slots slots}))
+        mk    (fn [route] (wb/handler {:routes [route] :session {:key KEY} :security {:csp CSP}}))
+        plain (mk ["/" {:wb/layouts [shell/page] :get (page nil)}])
+        stale (mk ["/" {:wb/layouts [shell/page] :wb/scripts ["/x.js"] :get (page {:scripts ["/y.js"]})}])
+        link  #(reduce-kv mock/header (mock/request :get "/") {"HX-Request" "true" "HX-Request-Type" "full" "HX-Target" "main"})]
+    (is (fn? stale) "witness: a route carrying :wb/scripts builds")
+    (is (= (nonce-free (plain (mock/request :get "/"))) (nonce-free (stale (mock/request :get "/"))))
+        "a navigation to it gets the plain page: neither /x.js nor /y.js is linked")
+    (is (= (nonce-free (plain (link))) (nonce-free (stale (link))))
+        "and so does a followed link: no HX-Redirect, the document")))

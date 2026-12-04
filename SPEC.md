@@ -513,13 +513,16 @@ reads both headers, in one place.
 repaints only `<main>`: `wb/link` asks for the whole page with `hx-select`, so nothing
 server-side tells a link from a navigation, and htmx takes `<main>` and the title. What
 htmx cannot do is run the `<head>` it is answered with, so a page that loads scripts of its
-own answers such a swap — and Back into it — with `HX-Redirect` to itself, decided by the
+own answered such a swap — and Back into it — with `HX-Redirect` to itself (until 0.31.0, below), decided by the
 shell that rendered it, never by the link. *Amended 2026-11-15 (0.25.0):* scripts every
 page loads — the config's `:scripts`, a plugin's under its own asset path — are not a
 page's own: every `<head>` has them, so a swap loses nothing and stays a swap; a plugin's
 `:scripts` joins the keys of §3's amendment. `hx-boost` was rejected: it swaps `<body>`'s
 content and leaves `<body>`'s token behind, runs scripts under another response's nonce, and
-captures downloads.
+captures downloads. *Amended 2026-12-04 (0.31.0):* a page has no scripts of its own any
+more — the route's `:wb/scripts` and the shell's `:scripts` slot are gone, and with them
+the `HX-Redirect` above. A page arrives swapped in as often as whole, so a script tied to
+one page was there or not by the way the visitor came; every script is every page's.
 
 ### The one way to spoil this
 

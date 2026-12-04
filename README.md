@@ -310,7 +310,7 @@ cookie again, which that store could never revoke anyway.
 | `:max-body-bytes` | the largest request body read, `200000` by default — counted however it is sent, with a length or without; past it, a 413 (since 0.10.0) |
 | `:assets` | `[{:path "/name/" :root "classpath/prefix"}]`: resource roots served beside `/wb/`, before the session, with 304s; a path is one lower-case segment, never `/wb/`, never covering a route or a sessionless path (since 0.11.0). A root serves every resource under its classpath prefix, so a prefix that also holds migrations or configuration serves them too: give scripts and images a prefix of their own, `app/js` at `/js/`. A host's `:static` already serves `public/` with the same revalidation |
 | `:stylesheets` | `["/app.css"]`: linked by the shell after `wb.css`, a plugin's before the host's, on every page and error page drawn with the shell (since 0.11.0) |
-| `:scripts` | `["/js/app.js"]`: loaded by the shell on every page and error page it draws, after `/wb/nav.js` and before a route's `:wb/scripts`, each deferred under the CSP nonce, a plugin's before yours; local paths, each given once. A page loads them whatever it is, so they never make it a page with scripts of its own: a `wb/link` swap of it stays a swap (since 0.25.0) |
+| `:scripts` | `["/js/app.js"]`: loaded by the shell on every page and error page it draws, after `/wb/nav.js`, each deferred under the CSP nonce, a plugin's before yours; local paths, each given once. They are the only scripts a page loads: no page has its own (since 0.31.0), because a page arrives swapped in as often as whole (since 0.25.0) |
 | `:plugins` | values contributing the keys above; see "Plugins" (since 0.11.0) |
 | `:asset-manifest` | `{"/ui/kit.css" "/ui/kit.3f9a2c1b5d7e9a01.css"}`, written by a build: each fingerprinted path is served `immutable` and linked by the shell in place of its logical one; checked at construction against the bytes served; see "Assets for production" (since 0.30.0) |
 
@@ -433,7 +433,7 @@ written.
 
 A layout is a function of one map of slots: `:content`, `:request`, plus whatever
 the handler put under `:wb/slots`. Nesting is composition. `shell/page` is one
-such layout, with slots `:lang :title :head :scripts :header :header-width :nav :identity
+such layout, with slots `:lang :title :head :header :header-width :nav :identity
 :aside :content :footer`. `:header-width` (since 0.27.0) is `:full`, the default, a header that
 spans the window; `:aligned`, one that spans it with its content where `<main>`'s text
 starts and ends, never nearer the edge than `--wb-gap`; or `:measure`, the page's column.
@@ -452,18 +452,20 @@ markup uses htmx (an `hx-…` or `data-hx-…` attribute) or a form (since 0.18.
 forms add `(security/csrf-field request)`. Read the token through those two, while the
 handler runs, and never from `:anti-forgery-token` directly.
 
-**A page whose script calls the server** (since 0.22.0) — a `fetch`, `htmx.ajax`, a drag
-that saves an order — names its scripts and carries the token where the script reads it:
+**A script that calls the server** (since 0.22.0) — a `fetch`, `htmx.ajax`, a drag that
+saves an order — is one of the config's `:scripts`, loaded on every page, and the page it
+acts on carries the token where the script reads it:
 
 ```clojure
-["/syllabus" {:wb/scripts ["/js/reorder.js"]          ; every page under this route
-              :get (fn [r] (response/ok (view r) {:slots {:head (security/csrf-meta r)}}))}]
+{:scripts ["/js/reorder.js"]}                         ; the config: every page
+(response/ok (view r) {:slots {:head (security/csrf-meta r)}})   ; the page it acts on
 ```
 
-`:wb/scripts` (route data, a parent's before a child's) and the shell's `:scripts` slot
-are local paths, each a deferred `<script>` under the request's CSP nonce; another
-origin's, or anything but a path, is refused — at construction for the route's, as a 500
-for the slot's. `(security/csrf-meta request)` is `<meta name="csrf-token" content=…
+There are no scripts of a route or of a page (since 0.31.0, when the route's
+`:wb/scripts` and the shell's `:scripts` slot went): htmx swaps a page in as often as it
+loads one, and a swap never runs a `<head>`, so a script tied to one page was there or
+not by the way the visitor arrived. Such a script listens on `document` and acts only
+where its markup is. `(security/csrf-meta request)` is `<meta name="csrf-token" content=…
 data-header="X-CSRF-Token">`, so the script spells neither the token nor the header:
 `headers[m.dataset.header] = m.content`. It is nil for an anonymous visitor, whose
 session holds no token and whose requests CSRF checks by their origin; a script that
@@ -749,8 +751,8 @@ read; `{:fetch? true}` (since 0.22.0) sends it as the header alone, as a page's 
 does with `fetch` and `security/csrf-meta`, so the answer is the whole page. A PUT, PATCH
 or DELETE needs one of the two, since no browser form sends one. `{:link? true}` (since
 0.26.0) sends a GET as htmx does when a `wb/link` is followed — `htmx/link-headers`, a
-whole-page request swapped into `<main>` — so a test reads a scripted page's `HX-Redirect`
-to itself, or another page's whole document, with the jar's session. Each
+whole-page request swapped into `<main>` — so a test reads the page's whole document with the
+jar's session. Each
 also sends `Sec-Fetch-Site: same-origin` and `Origin: http://localhost` (since 0.21.0), as
 a browser does from the site's own page — what an anonymous session is checked by; a test
 of a refusal overrides them with `:headers`. After a sign-in the session holds a token
@@ -832,14 +834,10 @@ After the swap the base's `/wb/nav.js` moves the focus to `<main>`, which carrie
   is an `[:a]` you write.
 - **What must load as a document stays an `[:a]`**: a download (`csv/attachment`,
   `response/attachment`), the sign-in and sign-out links, another site.
-- **A page with scripts of its own** — the route's `:wb/scripts` or a `:scripts` slot —
-  answers a link's swap, and Back into it, with `HX-Redirect` to itself, so its `<head>`
-  runs: the browser loads it. A script every page needs — a component library's
-  behaviour — goes in the config's or a plugin's `:scripts` instead (since 0.25.0): every
-  page then loads it, the page a link swaps in has it already, and the swap stays a swap.
-  Such a script must work on content that arrives after it ran (listen on `document`, or
-  on htmx's swap events), because a swap does not run it again. Only a GET that swaps `<main>` or `<body>` is answered so;
-  a form shown again by `rerender`, another method and a swap of another element are not.
+- **Every script is every page's**: the config's or a plugin's `:scripts` (since 0.25.0),
+  and nothing else since 0.31.0. The page a link swaps in has them already, so a swap stays
+  a swap. Such a script must work on content that arrives after it ran (listen on
+  `document`, or on htmx's swap events), because a swap does not run it again.
 - **What sits outside `<main>` is not repainted**: the header, the nav and the identity
   corner stay as the page that was loaded drew them. The current page is the exception
   (since 0.27.0): `/wb/nav.js` marks it on load and after every swap — in the shell's nav,

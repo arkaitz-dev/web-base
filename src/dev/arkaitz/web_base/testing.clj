@@ -316,9 +316,7 @@
     login the session holds a token the browser has not seen — GET a page before the
     next one.
   - `{:link? true}` sends a GET as htmx does when a `wb/link` is followed (since 0.26.0):
-    the whole-page request `htmx/link-headers` names, swapped into `<main>` — what a page
-    that loads scripts of its own answers with `HX-Redirect` to itself, left in the response
-    for the test to read. A GET only, and neither `{:htmx? true}` nor `{:fetch? true}`.
+    the whole-page request `htmx/link-headers` names, swapped into `<main>`. A GET only, and neither `{:htmx? true}` nor `{:fetch? true}`.
   - `{:fetch? true}` sends it as a page's own script does with `fetch` (since 0.22.0):
     the token as the CSRF header — what `security/csrf-meta` hands the script — and
     neither a form field nor htmx's headers, so the answer is a whole page unless the

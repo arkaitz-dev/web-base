@@ -78,8 +78,6 @@
                        ["public/fp/gzbad.90c0441738e36796.css" "90c0441738e36796"]
                        ["public/fp/gzjunk.90c0441738e36796.css" "90c0441738e36796"]
                        ["public/fp/lib.min.d74bda10c61b30e6.js" "d74bda10c61b30e6"]
-                       ["public/fp/route.0e9bbb75c3bf711c.js" "0e9bbb75c3bf711c"]
-                       ["public/fp/slot.c2a08254da236896.js" "c2a08254da236896"]
                        ["dev/arkaitz/web_base/public/wb.4a2f00352daf5149.css" "4a2f00352daf5149"]
                        ["dev/arkaitz/web_base/public/htmx.min.afeb0b56590b41ba.js" "afeb0b56590b41ba"]
                        ["dev/arkaitz/web_base/public/nav.27dc4e8b5891e171.js" "27dc4e8b5891e171"]
@@ -278,18 +276,14 @@
 
 (def ^:private shell-manifest
   (merge M {"/wb/htmx.min.js" "/wb/htmx.min.afeb0b56590b41ba.js"
-            "/wb/nav.js"      "/wb/nav.27dc4e8b5891e171.js"
-            "/h/fp/route.js"  "/h/fp/route.0e9bbb75c3bf711c.js"
-            "/h/fp/slot.js"   "/h/fp/slot.c2a08254da236896.js"}))
+            "/wb/nav.js"      "/wb/nav.27dc4e8b5891e171.js"}))
 
 (defn- shell-config [& {:as extra}]
   (merge (config)
-         {:routes      [["/page" {:wb/scripts ["/h/fp/route.js" "/h/route-plain.js"]
-                                  :get (fn [r] {:status 200 :headers {"Content-Type" "text/html; charset=utf-8"}
+         {:routes      [["/page" {:get (fn [r] {:status 200 :headers {"Content-Type" "text/html; charset=utf-8"}
                                                 :body (str "<!DOCTYPE html>"
                                                            (dev.arkaitz.web-base.render/html
-                                                            (shell/page {:request r :content [:p "x"]
-                                                                         :scripts ["/h/fp/slot.js" "/h/slot-plain.js"]})))})}]]
+                                                            (shell/page {:request r :content [:p "x"]})))})}]]
           :stylesheets ["/h/fp/app.css" "/h/host.css"]
           :scripts     ["/h/fp/lib.min.js" "/h/plain.js"]
           :plugins     [{:wb.plugin/name :p :assets {:path "/p/" :root "public"} :stylesheets ["/p/fp/app.css"]}]
@@ -303,15 +297,15 @@
         plain   (text (:body (without (mock/request :get "/page"))))]
     (is (= ["/wb/wb.css" "/p/fp/app.css" "/h/fp/app.css" "/h/host.css"] (hrefs plain))
         "control (no manifest): stylesheets in order — the base's, the plugins', the host's — at their own paths")
-    (is (= ["/wb/htmx.min.js" "/wb/nav.js" "/h/fp/lib.min.js" "/h/plain.js" "/h/fp/route.js" "/h/route-plain.js" "/h/fp/slot.js" "/h/slot-plain.js"]
-           (srcs plain))
+    (is (= ["/wb/htmx.min.js" "/wb/nav.js" "/h/fp/lib.min.js" "/h/plain.js"] (srcs plain))
         "control (no manifest): scripts in order at their own paths")
     (is (= ["/wb/wb.4a2f00352daf5149.css" "/p/fp/app.d190602d94f67ada.css" "/h/fp/app.d190602d94f67ada.css" "/h/host.css"] (hrefs page))
         "stylesheets, in order: each at its manifest path when it has one, at its own otherwise")
-    (is (= ["/wb/htmx.min.afeb0b56590b41ba.js" "/wb/nav.27dc4e8b5891e171.js" "/h/fp/lib.min.d74bda10c61b30e6.js" "/h/plain.js"
-            "/h/fp/route.0e9bbb75c3bf711c.js" "/h/route-plain.js" "/h/fp/slot.c2a08254da236896.js" "/h/slot-plain.js"]
+    (is (= ["/wb/htmx.min.afeb0b56590b41ba.js" "/wb/nav.27dc4e8b5891e171.js" "/h/fp/lib.min.d74bda10c61b30e6.js" "/h/plain.js"]
            (srcs page))
-        "scripts — the base's, the config's, the route's, the slot's — each at its manifest path when it has one")
+        "scripts — the base's, then the config's — each at its manifest path when it has one")
+    (is (= 6 (count (filter (set (vals shell-manifest)) (concat (hrefs page) (srcs page)))))
+        "witness: six linked paths are fingerprinted, so the loop below checks six")
     (doseq [p (concat (hrefs page) (srcs page)) :when (contains? (set (vals shell-manifest)) p)]
       (is (= [200 immutable] ((juxt :status :cc) (GET with p))) (str p ": what the shell links is what the asset layer serves, immutable")))
     (is (= [] (hrefs (text (:body ((wb/handler (dissoc (shell-config :asset-manifest shell-manifest) :error-layout))

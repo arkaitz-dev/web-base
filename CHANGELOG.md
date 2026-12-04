@@ -5,6 +5,16 @@ changes what a working host sees. A **minor** adds, and may break: when it does,
 opens with **Breaking**, says what a host must change, and the README says "since" beside
 the behaviour. Every release is on Clojars as `dev.arkaitz/web-base` and tagged `vX.Y.Z`.
 
+## 0.31.0 — unreleased
+
+- **Breaking: a page has no scripts of its own.** The route's `:wb/scripts` and the shell's
+  `:scripts` slot are gone, and with them the `HX-Redirect` a whole-page htmx GET of such a
+  page was answered with (since 0.24.0). htmx swaps a page in as often as it loads one, and a
+  swap never runs a `<head>`, so a script tied to one page was there or not by the way the
+  visitor arrived. **A host moves each such script to its config's `:scripts`**, loaded on
+  every page, and writes it to act only where its markup is (listen on `document`). Neither
+  key is refused: a route or a slot still carrying one builds, and loads nothing.
+
 ## 0.30.0 — 2026-12-02
 
 Assets for production: fingerprinted, minified, precompressed — and nothing changes for a

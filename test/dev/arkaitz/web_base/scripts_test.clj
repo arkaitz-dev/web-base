@@ -1,12 +1,11 @@
 (ns dev.arkaitz.web-base.scripts-test
   "A page whose script calls the server (since 0.22.0): `security/csrf-meta`, the token
-  where a script reads it and the header to send it in; and the shell's `:scripts` slot
-  and the route's `:wb/scripts`, each a deferred script under the request's CSP nonce,
-  local paths only. Every literal was measured once through the stack and typed here,
-  never built from the vars it checks."
+  where a script reads it and the header to send it in; and the config's `:scripts`, the
+  only scripts a page loads since 0.31.0, refused unless each is a local path. Every
+  literal was measured once through the stack and typed here, never built from the vars
+  it checks."
   (:require [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
-            [clojure.tools.logging.test :as lt]
             [dev.arkaitz.web-base :as wb]
             [dev.arkaitz.web-base.render :as render]
             [dev.arkaitz.web-base.security :as security]
@@ -97,105 +96,39 @@
 
 ;; --- scripts ---------------------------------------------------------------------------
 
-(defn- html [slots] (render/html (shell/page slots)))
-
-(deftest scripts-follow-htmx--the-routes-before-the-slots--each-once-at-its-first-place--deferred-under-the-nonce-iff-present
-  (is (= (str "<html>" HEAD-START CSS
-              "<script defer nonce=\"n1\" src=\"/wb/htmx.min.js\"></script><script defer nonce=\"n1\" src=\"/wb/nav.js\"></script><script defer nonce=\"n1\" src=\"/r1.js\"></script>"
-              "<script defer nonce=\"n1\" src=\"/both.js\"></script><script defer nonce=\"n1\" src=\"/s1.js\"></script>"
-              "<meta name=\"x\"></head><body><main class=\"wb-main\" tabindex=\"-1\"></main></body></html>")
-         (html {:request {:wb/nonce "n1" :wb/scripts ["/r1.js" "/wb/htmx.min.js" "/both.js"]}
-                :scripts ["/both.js" "/s1.js"] :head [:meta {:name "x"}]}))
-      "the route's before the slot's, a shared path once at its first place, htmx never twice, :head after them all")
-  (is (= (str "<html>" HEAD-START CSS "<script defer src=\"/wb/htmx.min.js\"></script><script defer src=\"/wb/nav.js\"></script><script defer src=\"/r.js\"></script>"
-              "<script defer src=\"/s.js\"></script></head><body><main class=\"wb-main\" tabindex=\"-1\"></main></body></html>")
-         (html {:request {:wb/scripts ["/r.js"]} :scripts ["/s.js"]}))
-      "no nonce on the request: no nonce attribute on any script")
-  (is (= (str "<html>" HEAD-START CSS "<script defer src=\"/wb/htmx.min.js\"></script><script defer src=\"/wb/nav.js\"></script></head><body><main class=\"wb-main\" tabindex=\"-1\"></main></body></html>")
-         (html {:request {} :scripts nil}))
-      "no scripts: the skeleton"))
-
-(deftest route-scripts-concatenate-parent-to-child-onto-the-request--load-under-the-csp-nonce--and-never-reach-a-sibling-or-a-rerender
-  (let [seen (atom nil)
-        hi   (fn [r] (reset! seen r) {:status 200 :body [:p "hi"]})
-        app  (wb/handler {:routes   [["/p" {:wb/scripts ["/p.js" "/shared.js"] :wb/layouts [shell/page]}
-                                      ["/c" {:wb/scripts ["/shared.js" "/c.js"] :get hi}]
-                                      ["/only" {:get hi}]
-                                      ["/none" {:wb/scripts ^:replace [] :get hi}]]
-                                     ["/bare" {:wb/layouts [shell/page] :get hi}]
-                                     ["/save" {:wb/scripts ["/post.js"] :post (fn [r] (wb/rerender r "/bare" {}))}]
-                                     ["/save2" {:wb/scripts ["/post.js"] :post (fn [r] (wb/rerender r "/p/c" {}))}]]
-                          :session  {:key KEY}
-                          :security {:csp CSP}})
-        tags (fn [r srcs] (let [n (nonce-of r)] (mapv #(str "<script defer nonce=\"" n "\" src=\"" % "\"></script>") srcs)))
-        page (fn [method path]
-               (reset! seen nil)
-               (let [r (app (cond-> (mock/request method path) (= :post method) (mock/header "Sec-Fetch-Site" "same-origin")))]
-                 (is (string? (nonce-of r)) (str path ": witness: the CSP header carries a nonce"))
-                 [r (vec (re-seq #"<script[^>]*></script>" (str (:body r))))]))]
-    (doseq [[path srcs on-request]
-            [["/p/c" ["/wb/htmx.min.js" "/wb/nav.js" "/p.js" "/shared.js" "/c.js"] ["/p.js" "/shared.js" "/c.js"]]
-             ["/p/only" ["/wb/htmx.min.js" "/wb/nav.js" "/p.js" "/shared.js"] ["/p.js" "/shared.js"]]
-             ["/p/none" ["/wb/htmx.min.js" "/wb/nav.js"] ::absent]
-             ["/bare" ["/wb/htmx.min.js" "/wb/nav.js"] ::absent]]]
-      (let [[r found] (page :get path)]
-        (is (= 200 (:status r)) (str path ": witness: served"))
-        (is (= (tags r srcs) found) (str path ": the parent's scripts before the child's, each once, every one under the CSP's nonce"))
-        (is (= on-request (get @seen :wb/scripts ::absent)) (str path ": what the handler's request carries"))
-        (is (= (count found) (count (re-seq #"nonce=\"" (:body r)))) (str path ": no nonce anywhere but on these scripts"))))
-    (let [[r found] (page :post "/save")]
-      (is (= 422 (:status r)) "witness: the POST rerendered /bare")
-      (is (= (tags r ["/wb/htmx.min.js" "/wb/nav.js"]) found) "a POST's scripts do not follow it into a page that has none"))
-    (let [[r found] (page :post "/save2")]
-      (is (= 422 (:status r)) "witness: the POST rerendered /p/c")
-      (is (= (tags r ["/wb/htmx.min.js" "/wb/nav.js" "/p.js" "/shared.js" "/c.js"]) found) "the page's own scripts, never the POST's beside them"))))
-
 (def ^:private hostile
   [["a relative path" ["app.js"]]
    ["another origin's" ["//evil.example/x.js"]]
-   ["a backslash" ["/\\evil.example/x.js"]]
+   ["a backslash first" ["/\\evil.example/x.js"]]
+   ["a backslash inside" ["/a\\b.js"]]
    ["a tab" ["/\t/evil.example/x.js"]]
-   ["a space" ["/a b.js"]]
+   ["a space first" ["/ a.js"]]
+   ["a space inside" ["/a b.js"]]
    ["a scheme" ["https://evil.example/x.js"]]
    ["a keyword inside" [:x]]
    ["one string, not a vector" "/app.js"]
    ["a map" {:src "/a.js"}]
    ["a set, whose order is no order" #{"/a.js"}]
-   ["a control character" ["/a\u0001b.js"]]
+   ["a control character first" ["/\u0001a.js"]]
+   ["a control character inside" ["/a\u0001b.js"]]
    ["a delete" ["/a\u007Fb.js"]]])
 
-(deftest a-script-that-is-not-a-local-path-is-refused--wb-scripts-when-the-router-is-built--the-scripts-slot-as-the-routes-logged-500
-  (let [hi      (fn [_] {:status 200 :body [:p "x"]})
-        built   (fn [f] (try (f) ::built (catch ExceptionInfo e [(ex-message e) (dissoc (ex-data e) :reitit.exception/cause)])))
-        refusal (fn [k v] [(str "web-base: " k " is a vector of local paths, each starting with one / and holding no backslash,"
-                                " space or control character — never another origin's")
-                           {:config-key [(keyword (subs k 1))] :value v}])
-        slot    (fn [scripts] (wb/handler {:routes   [["/" {:wb/layouts [shell/page]
-                                                           :get (fn [_] {:status 200 :body [:p "x"] :wb/slots {:scripts scripts}})}]]
-                                           :session  {:key KEY}
-                                           :security {:csp CSP}}))]
+(deftest a-config-script-that-is-not-a-local-path-is-refused-when-the-handler-is-built--naming-the-key-and-the-value
+  (let [hi    (fn [_] {:status 200 :body [:p "x"]})
+        built (fn [scripts] (try (wb/handler {:routes [["/" {:wb/layouts [shell/page] :get hi}]] :session {:key KEY}
+                                              :security {:csp CSP} :scripts scripts})
+                                 (catch ExceptionInfo e [(ex-message e) (ex-data e)])))]
     (is (= [true false false false] (mapv render/local-path? ["/a/x.js" "//a" "/\\a" nil])) "the predicate, on its edges")
-    (let [ok (wb/handler {:routes [["/" {:wb/layouts [shell/page] :wb/scripts ["/ok.js"] :get hi}]] :session {:key KEY} :security {:csp CSP}})
-          r  (ok (mock/request :get "/"))]
+    (is (= 15 (count hostile)) "the hostile list keeps its fifteen cases: shrinking it is a change to this test, seen here")
+    (let [r ((built ["/ok.js"]) (mock/request :get "/"))]
+      (is (string? (nonce-of r)) "witness: the CSP header carries a nonce")
       (is (str/includes? (:body r) (str "<script defer nonce=\"" (nonce-of r) "\" src=\"/ok.js\"></script>"))
-          "control: a local path builds and is served"))
-    (let [r ((slot ["/ok.js"]) (mock/request :get "/"))]
-      (is (str/includes? (:body r) (str "<script defer nonce=\"" (nonce-of r) "\" src=\"/ok.js\"></script>"))
-          "control: a local path in the slot is served"))
+          "control: a local path builds and is linked under the nonce"))
+    (is (fn? (built '("/l.js"))) "control: any sequence of local paths builds, a list too")
     (doseq [[label bad] hostile]
       (testing label
-        (is (= (refusal ":wb/scripts" bad) (built #(wb/handler {:routes [["/" {:wb/scripts bad :get hi}]] :session {:key KEY}})))
-            "wb/handler refuses the route's, naming the key and the value")
-        (is (= (refusal ":wb/scripts" bad) (built #(wb/router {:routes [["/" {:wb/scripts bad :get hi}]]})))
-            "and so does wb/router")
-        (is (= (refusal ":wb/scripts" bad) (built #(html {:request {:wb/scripts bad}})))
-            "and the shell, handed a request a host built with them")
-        (lt/with-log
-          (let [r ((slot bad) (mock/request :get "/"))]
-            (is (= [[:error (refusal ":scripts" bad)]]
-                   (mapv (juxt :level (comp (juxt ex-message ex-data) :throwable))
-                         (filter #(= 'dev.arkaitz.web-base.error (ns-name (:logger-ns %))) (lt/the-log))))
-                "the slot's is refused as the page renders, logged with the key and the value")
-            (is (= 500 (:status r)) "and the page is the route's 500, never served")
-            (is (= [] (filter #(and (string? %) (str/includes? (str (:body r)) %)) (if (string? bad) [bad] bad)))
-                "no path of it reaches the page")))))))
+        (is (= [(str "web-base: :scripts is a vector of local paths, each starting with one / and holding no backslash,"
+                     " space or control character — never another origin's")
+                {:config-key [:scripts] :value bad}]
+               (built bad))
+            "wb/handler refuses it, naming the key and the value")))))

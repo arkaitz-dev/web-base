@@ -821,8 +821,7 @@
     :routes       reitit route data; per route `:wb/layouts` and `:wb/gate`, both
                   inherited by nested routes (layouts concatenate, a child's gate composes with its parent's);
                   `:wb/guard`, a predicate asked after coercion whose no is a 404, composed
-                  as a gate is, and `:wb/scripts`, local script paths the shell loads under
-                  the CSP nonce (both since 0.22.0);
+                  as a gate is (since 0.22.0);
                   `:wb/log-path :template` logs the route's template instead of its path,
                   for a path that carries a secret; `:wb/multipart {:max-file-size n …}`
                   parses a file upload for that route alone
@@ -852,8 +851,8 @@
                   before the session (optional)
     :stylesheets  `[\"/app.css\"]`, linked by the shell after the base's own (optional)
     :scripts      `[\"/js/app.js\"]`, loaded by the shell on every page, after the base's
-                  own and before a route's `:wb/scripts`, under the CSP nonce; being on
-                  every page, they never stop a `wb/link` swap (optional, since 0.25.0)
+                  own, under the CSP nonce: a page has no scripts of its own (optional,
+                  since 0.25.0)
     :plugins      values that contribute these same keys, merged by `expand` (optional)
     :asset-manifest  `{\"/ui/kit.css\" \"/ui/kit.<fingerprint>.css\"}`, written by a build
                   (`dev.arkaitz.web-base.assets`): each fingerprinted path is served
@@ -1081,8 +1080,7 @@
   is not a navigation of this page and has no business here.
 
   Not for what must load as a document: a download, the sign-in and sign-out links, a
-  page of another site. A page with scripts of its own is answered to such a link with
-  `HX-Redirect`, so it still loads them."
+  page of another site."
   [href & more]
   (when-not (or (= "/" href) (render/local-path? href))
     (throw (ex-info "web-base: link's href must be a path on this origin" {:wb/link :href})))

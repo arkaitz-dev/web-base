@@ -1,6 +1,6 @@
 (ns dev.arkaitz.web-base.shell
   "The page shell as a set of slots the host fills (SPEC §13): `:lang`,
-  `:title`, `:head`, `:scripts`, `:header`, `:header-width`, `:nav`, `:identity`, `:aside`,
+  `:title`, `:head`, `:header`, `:header-width`, `:nav`, `:identity`, `:aside`,
   `:content`, `:footer`. `:header-width` (since 0.27.0) is how wide the header stands: `:full`, the
   default, spans the window; `:aligned` spans it with its content where `<main>`'s text
   starts and ends, never nearer the edge than `--wb-gap`; `:measure` is the column the rest
@@ -22,12 +22,11 @@
   own and before `:head`; the negotiated locale for `lang` (SPEC §14), the CSP nonce for its own script
   tag and the CSRF token, sent on every htmx request as `X-CSRF-Token`
   through `hx-headers:inherited` on `<body>` (SPEC §15) — htmx 4 inherits
-  nothing without the modifier. `:scripts` — local paths, after the route's own
-  `:wb/scripts` — is a deferred `<script>` each, under the request's nonce (since
-  0.22.0); a `<script>` the host writes into `:head` itself needs its own `nonce`. The
-  config's `:scripts` and its plugins' (since 0.25.0) load before both, on every page:
-  every page has them in its head, so they never make the page its own, and a
-  `wb/link` swap of it stays a swap. Every stylesheet and script the shell links is linked
+  nothing without the modifier. The config's `:scripts` and its plugins' (since 0.25.0)
+  are a deferred `<script>` each, under the request's nonce, after htmx and nav.js, on
+  every page: a page arrives as often swapped in as loaded whole, and a swap never runs
+  a `<head>`, so no page has scripts of its own (since 0.31.0). A `<script>` the host
+  writes into `:head` itself needs its own `nonce`. Every stylesheet and script the shell links is linked
   at its fingerprinted path when the config's `:asset-manifest` names one (since 0.30.0).
 
   The token goes on `<body>` only when the page uses it: when the rendered body
@@ -82,10 +81,7 @@
   (get (:wb/asset-paths request) path path))
 
 (defn page
-  [{:keys [lang title head scripts header header-width nav aside content footer request] who :identity}]
-  (render/check-scripts! scripts [:scripts])
-  (render/check-scripts! (:wb/scripts request) [:wb/scripts])
-  (when (seq (concat (:wb/scripts request) scripts)) (render/mark-scripted! request))
+  [{:keys [lang title head header header-width nav aside content footer request] who :identity}]
   (let [hclass (header-class header-width)
         lang  (or lang (:wb/locale request))
         nonce (:wb/nonce request)
@@ -104,7 +100,7 @@
       (when title [:title title])
       [:link {:rel "stylesheet" :href (served-as request css-path)}]
       (for [href (:wb/stylesheets request)] [:link {:rel "stylesheet" :href (served-as request href)}])
-      (for [src (distinct (concat [htmx-path nav-path] (:wb/site-scripts request) (:wb/scripts request) scripts))]
+      (for [src (distinct (concat [htmx-path nav-path] (:wb/site-scripts request)))]
         [:script (cond-> {:src (served-as request src) :defer true} nonce (assoc :nonce nonce))])
       head]
      [:body (cond-> {} token (assoc (keyword "hx-headers:inherited") (csrf-headers token)))

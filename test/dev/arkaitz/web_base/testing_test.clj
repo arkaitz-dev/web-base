@@ -553,12 +553,11 @@
   (is (= "/there" (testing/location {:status 303 :headers {"location" "/there"}})) "the Location, whatever its case")
   (is (nil? (testing/location {:status 200 :headers {}})) "or nil"))
 
-(deftest visit-follows-a-link-as-htmx-does--a-scripted-page-sends-it-to-load-itself--another-swaps
-  ;; academy's FRICTION U-B6: a host built this request by hand to test the scripted-page
-  ;; fallback. {:link? true} sends what htmx 4 sends when a wb/link is followed.
+(deftest visit-follows-a-link-as-htmx-does--the-whole-page-request--answered-with-the-document-where-a-swap-gets-the-fragment
+  ;; academy's FRICTION U-B6: a host built this request by hand. {:link? true} sends what
+  ;; htmx 4 sends when a wb/link is followed.
   (let [app (wb/handler {:session {:key KEY}
                          :routes  [["/h" {:get (fn [r] {:status 200 :body (pr-str (into (sorted-map) (filter #(str/starts-with? (key %) "hx-")) (:headers r)))})}]
-                                   ["/scripted" {:wb/scripts ["/s.js"] :wb/layouts [shell/page] :get (fn [_] (response/ok [:p "scripted"]))}]
                                    ["/plain" {:wb/layouts [shell/page] :get (fn [_] (response/ok [:p "plain"]))}]]})
         b   (testing/browser app)
         hx  (fn [path] (:response (testing/visit b :get path nil {:link? true})))
@@ -566,13 +565,13 @@
     (is (= {"hx-request" "true" "hx-request-type" "full" "hx-target" "main"} (edn/read-string (:body (hx "/h"))))
         "exactly the headers of a followed link: a whole-page GET into main")
     (is (= {} (edn/read-string (:body (:response (testing/visit b :get "/h"))))) "control: a plain GET carries none")
-    (let [r (hx "/scripted?x=1")]
-      (is (= [200 "" "/scripted?x=1"] [(:status r) (:body r) (testing/header r "HX-Redirect")])
-          "a page that loads its own script answers with HX-Redirect to itself, its query kept, and an empty body"))
     (let [r (hx "/plain")]
-      (is (and (= 200 (:status r)) (nil? (testing/header r "HX-Redirect")) (str/starts-with? (:body r) "<!DOCTYPE html>")
-               (str/includes? (:body r) "<p>plain</p>"))
-          "a page that loads none is swapped: the whole document"))
+      (is (= 200 (:status r)) "a followed link is answered")
+      (is (nil? (testing/header r "HX-Redirect")) "never sent elsewhere")
+      (is (str/starts-with? (:body r) "<!DOCTYPE html>") "with the whole document")
+      (is (str/includes? (:body r) "<p>plain</p>") "the page's own"))
+    (is (= "<p>plain</p>" (:body (:response (testing/visit b :get "/plain" nil {:htmx? true}))))
+        "control: an htmx swap of the same page gets the fragment alone")
     (is (= ["web-base: a followed link is a GET, and a POST to /h is not one — {:link? true} goes with :get" {:path "/h" :method :post}]
            (refused :post {:link? true})))
     (doseq [other [:htmx? :fetch?]]

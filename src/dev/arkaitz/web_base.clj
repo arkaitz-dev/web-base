@@ -745,9 +745,10 @@
 (defn- check-assets!
   "Every asset root well formed, no path twice, none covering a route or a sessionless
   path — a stylesheet root that swallowed a page would serve it without its gate — and
-  every stylesheet a local path, given once. A root matches the decoded path while the
-  router matches the raw one, so `/p%2Fx` reaches a `/p/` root rather than a `/:x` route:
-  it can only ever answer with a file of that root, never a page."
+  every stylesheet given once (`plugin/expand` refused any that is not a local path). A
+  root matches the decoded path while the router matches the raw one, so `/p%2Fx` reaches a
+  `/p/` root rather than a `/:x` route: it can only ever answer with a file of that root,
+  never a page."
   [assets stylesheets router sessionless]
   (doseq [[i asset] (map-indexed vector assets)]
     (plugin/check-asset! asset [:assets i]))
@@ -760,18 +761,13 @@
       (throw (ex-info (str "web-base: asset path " path " covers one of :routes or :sessionless; it would"
                            " serve files where a page or a probe answers")
                       {:config-key [:assets path]}))))
-  (when-not (and (or (nil? stylesheets) (sequential? stylesheets))
-                 (every? render/local-path? stylesheets))
-    (throw (ex-info (str "web-base: :stylesheets is a vector of local paths, each starting with one /"
-                         " and holding no backslash, space or control character — never another origin's")
-                    {:config-key [:stylesheets]})))
   (when-let [twice (first (for [[p c] (frequencies stylesheets) :when (< 1 c)] p))]
     (throw (ex-info (str "web-base: stylesheet " twice " is given twice") {:config-key [:stylesheets twice]}))))
 
 (defn- check-site-scripts!
-  "The config's `:scripts`, its plugins' among them: local paths, each given once."
+  "The config's `:scripts`, its plugins' among them, each given once: `plugin/expand` has
+  refused any that is not a local path."
   [scripts]
-  (render/check-scripts! scripts [:scripts])
   (when-let [twice (first (for [[p c] (frequencies scripts) :when (< 1 c)] p))]
     (throw (ex-info (str "web-base: script " twice " is given twice") {:config-key [:scripts twice]}))))
 
@@ -947,7 +943,8 @@
 
 (def expand
   "`(expand config)` → the plain config its `:plugins` stand for, merged by the rules of
-  `dev.arkaitz.web-base.plugin` — what `handler` builds from, to read at the REPL."
+  `dev.arkaitz.web-base.plugin` — what `handler` builds from, to read at the REPL. A
+  `:stylesheets` or `:scripts` that is not a vector of local paths is refused (since 0.31.0)."
   plugin/expand)
 
 (defn- fields

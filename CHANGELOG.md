@@ -14,6 +14,13 @@ the behaviour. Every release is on Clojars as `dev.arkaitz/web-base` and tagged 
   visitor arrived. **A host moves each such script to its config's `:scripts`**, loaded on
   every page, and writes it to act only where its markup is (listen on `document`). Neither
   key is refused: a route or a slot still carrying one builds, and loads nothing.
+- Fixed: beside a plugin, the config's `:stylesheets` and `:scripts` were merged with the
+  plugins' before they were checked, so a set was accepted in no order and a string was
+  refused naming a value it had become. They are checked as the host wrote them, plugin or
+  not, and the refusal names that value (`:value` joins `:stylesheets`' refusal too). A
+  plugin's own `:stylesheets` or `:scripts` that is not a vector is refused, naming it in the
+  message. `wb/router` and `wb/expand` refuse the config's as `wb/handler` does, where they
+  passed it through before.
 
 ## 0.30.0 — 2026-12-02
 

@@ -35,14 +35,14 @@
   [href]
   (boolean (and (string? href) (re-matches local-href href))))
 
-(defn check-scripts!
-  "Refuses `scripts` unless it is absent or a sequence of `local-path?` strings, naming
-  `config-key`."
-  [scripts config-key]
-  (when-not (and (or (nil? scripts) (sequential? scripts)) (every? local-path? scripts))
+(defn check-local-paths!
+  "Refuses `paths` — a config's stylesheets or scripts — unless it is absent or a sequence
+  of `local-path?` strings, naming `config-key` and the value."
+  [paths config-key]
+  (when-not (and (or (nil? paths) (sequential? paths)) (every? local-path? paths))
     (throw (ex-info (str "web-base: " (pr-str (peek config-key)) " is a vector of local paths, each starting with one /"
                          " and holding no backslash, space or control character — never another origin's")
-                    {:config-key config-key :value scripts}))))
+                    {:config-key config-key :value paths}))))
 
 (defn- hiccup? [body]
   (or (vector? body) (seq? body)))

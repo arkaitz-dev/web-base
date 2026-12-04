@@ -83,6 +83,10 @@
   percent-encoded, or a backslash — or that holds a space or a control character."
   [p i named k noun]
   (let [prefix (get-in p [:assets :path])]
+    (when-not (or (nil? (k p)) (sequential? (k p)))
+      (fail! (str "plugin " named " lists its " noun "s as a vector of paths, in the order they load, not as "
+                  (pr-str (k p)))
+             [:plugins i k]))
     (doseq [path (k p)]
       (when-not (and prefix (string? path) (str/starts-with? path prefix))
         (fail! (str "plugin " named " lists " noun " " (pr-str path) " outside its own :assets path " (pr-str prefix))
@@ -144,10 +148,15 @@
 
 (defn expand
   "The plain config `config` stands for, its `:plugins` merged in by the rules of this
-  namespace and removed. A config without plugins is answered as it came, less the key."
+  namespace and removed. A config without plugins is answered as it came, less the key. The
+  config's own `:stylesheets` and `:scripts` are refused first, as the host wrote them,
+  unless each is a vector of local paths."
   [{:keys [plugins] :as config}]
   (when-not (or (nil? (:assets config)) (sequential? (:assets config)))
     (fail! "config :assets is a vector of {:path \"/name/\" :root \"classpath/prefix\"}" [:assets]))
+  ;; Before any plugin's are merged in, which would turn a set or a string into a vector.
+  (render/check-local-paths! (:stylesheets config) [:stylesheets])
+  (render/check-local-paths! (:scripts config) [:scripts])
   (if (empty? plugins)
     (dissoc config :plugins)
     (do

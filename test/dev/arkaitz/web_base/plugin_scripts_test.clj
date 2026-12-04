@@ -55,6 +55,10 @@
              ["another origin's" ["//evil.example/a/x.js"]
               "web-base: plugin :a lists script \"//evil.example/a/x.js\" outside its own :assets path \"/a/\""]
              ["not a string" [:x] "web-base: plugin :a lists script :x outside its own :assets path \"/a/\""]
+             ["a set, whose order is no order" #{"/a/x.js"}
+              "web-base: plugin :a lists its scripts as a vector of paths, in the order they load, not as #{\"/a/x.js\"}"]
+             ["one string, not a vector" "/a/x.js"
+              "web-base: plugin :a lists its scripts as a vector of paths, in the order they load, not as \"/a/x.js\""]
              ["a space" ["/a/x y.js"]
               (str "web-base: plugin :a lists script \"/a/x y.js\", which is not a plain path under \"/a/\":"
                    " no backslash, space, control character or dot segment")]

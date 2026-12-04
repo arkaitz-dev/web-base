@@ -107,6 +107,12 @@
              ["a stylesheet that is not a string" [(assoc ok :assets {:path "/a/" :root "x"} :stylesheets [:x])]
               "web-base: plugin :a lists stylesheet :x outside its own :assets path \"/a/\""
               {:config-key [:plugins 0 :stylesheets]}]
+             ["stylesheets as a set, whose order is no order" [(assoc ok :assets {:path "/a/" :root "x"} :stylesheets #{"/a/x.css"})]
+              "web-base: plugin :a lists its stylesheets as a vector of paths, in the order they load, not as #{\"/a/x.css\"}"
+              {:config-key [:plugins 0 :stylesheets]}]
+             ["stylesheets as one string" [(assoc ok :assets {:path "/a/" :root "x"} :stylesheets "/a/x.css")]
+              "web-base: plugin :a lists its stylesheets as a vector of paths, in the order they load, not as \"/a/x.css\""
+              {:config-key [:plugins 0 :stylesheets]}]
              ["a stylesheet with no asset path" [(assoc ok :stylesheets ["/a/x.css"])]
               "web-base: plugin :a lists stylesheet \"/a/x.css\" outside its own :assets path nil"
               {:config-key [:plugins 0 :stylesheets]}]
@@ -193,12 +199,16 @@
     (doseq [[label sheets] [["a relative path" ["app.css"]] ["another origin's" ["//evil.example/x.css"]]
                             ["a backslash, which a browser reads as a slash" ["/\\evil.example/x.css"]]
                             ["a tab, which a browser drops" ["/\t/evil.example/x.css"]]
-                            ["a keyword" :app] ["one string, not a vector" "/app.css"]]]
+                            ["a keyword" :app] ["one string, not a vector" "/app.css"]
+                            ["a set, whose order is no order" #{"/app.css"}] ["a map" {:href "/app.css"}]]
+            [axis extra] [["alone" {}]
+                          ["beside a plugin's, merged after the check" {:plugins [{:wb.plugin/name :p :assets {:path "/p/" :root "public"}
+                                                                                 :stylesheets ["/p/p.css"]}]}]]]
       (is (= [(str "web-base: :stylesheets is a vector of local paths, each starting with one /"
                    " and holding no backslash, space or control character — never another origin's")
-              {:config-key [:stylesheets]}]
-             (app {:stylesheets sheets}))
-          (str "refused: " label)))
+              {:config-key [:stylesheets] :value sheets}]
+             (app (merge {:stylesheets sheets} extra)))
+          (str "refused, " axis ": " label ", naming the value as the host wrote it")))
     (is (= ["web-base: stylesheet /a/x.css is given twice" {:config-key [:stylesheets "/a/x.css"]}]
            (app {:stylesheets ["/a/x.css"] :plugins [{:wb.plugin/name :a :assets {:path "/a/" :root "public"}
                                                       :stylesheets ["/a/x.css"]}]}))

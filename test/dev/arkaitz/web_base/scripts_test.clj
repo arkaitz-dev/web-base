@@ -131,4 +131,23 @@
                      " space or control character — never another origin's")
                 {:config-key [:scripts] :value bad}]
                (built bad))
-            "wb/handler refuses it, naming the key and the value")))))
+            "wb/handler refuses it, naming the key and the value")
+        (is (= [(str "web-base: :scripts is a vector of local paths, each starting with one / and holding no backslash,"
+                     " space or control character — never another origin's")
+                {:config-key [:scripts] :value bad}]
+               (try (wb/handler {:routes [["/" {:get (fn [_] {:status 200 :body "x"})}]] :session {:key KEY} :scripts bad
+                                 :plugins [{:wb.plugin/name :p :assets {:path "/p/" :root "public"} :scripts ["/p/p.js"]}]})
+                    (catch ExceptionInfo e [(ex-message e) (ex-data e)])))
+            "and so it does beside a plugin's scripts, which are merged only after the check: the value as the host wrote it")))))
+
+(deftest wb-router-and-wb-expand-refuse-a-config-path-that-is-not-local-too--as-the-handler-does
+  (let [refusal (fn [k v] [(str "web-base: " k " is a vector of local paths, each starting with one / and holding no backslash,"
+                                " space or control character — never another origin's")
+                           {:config-key [(keyword (subs k 1))] :value v}])
+        thrown  (fn [f] (try (f) ::built (catch ExceptionInfo e [(ex-message e) (ex-data e)])))
+        routes  [["/" {:get (fn [_] {:status 200 :body "x"})}]]]
+    (is (= ::built (thrown #(wb/router {:routes routes :scripts ["/ok.js"] :stylesheets ["/ok.css"]})))
+        "control: local paths build a router")
+    (doseq [[k v] [[":scripts" #{"/x.js"}] [":scripts" "/x.js"] [":stylesheets" #{"/x.css"}] [":stylesheets" ["//evil.example/x.css"]]]]
+      (is (= (refusal k v) (thrown #(wb/router {:routes routes (keyword (subs k 1)) v}))) (str "wb/router refuses " k " " (pr-str v)))
+      (is (= (refusal k v) (thrown #(wb/expand {:routes routes (keyword (subs k 1)) v}))) (str "wb/expand refuses " k " " (pr-str v))))))

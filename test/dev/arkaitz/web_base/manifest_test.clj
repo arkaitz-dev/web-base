@@ -1,12 +1,14 @@
 (ns dev.arkaitz.web-base.manifest-test
-  "`:asset-manifest`: a build's map from the path a host links to the path carrying its
-  bytes' fingerprint. That path is served `immutable` under every root, any other
-  fingerprinted name is not served, the shell links the fingerprinted path, and a manifest
-  whose bytes are not the ones served refuses the boot. Every fingerprint below is a
-  literal from `shasum -a 256`, never computed by the code under test."
+  "`:asset-manifest` (since 0.31.0): a release build's two bundles — every stylesheet a page
+  links joined in one, every script in another — each with its path, its integrity and the
+  paths it joins. The bundles are served `immutable`, any other bundle-shaped name is not
+  served, the shell links the two with their integrity in place of the files, and a
+  manifest whose bytes, integrity or members are not this config's refuses the boot. Every
+  fingerprint and integrity below is a literal from `shasum -a 256` and `openssl dgst
+  -sha256 -binary | base64`, run outside the JVM, never computed by the code under test."
   (:require [clojure.java.io :as io]
             [clojure.string :as str]
-            [clojure.test :refer [deftest is]]
+            [clojure.test :refer [deftest is testing]]
             [dev.arkaitz.web-base :as wb]
             [dev.arkaitz.web-base.assets :as assets]
             [dev.arkaitz.web-base.shell :as shell]
@@ -15,34 +17,34 @@
   (:import [clojure.lang ExceptionInfo]
            [java.io ByteArrayOutputStream InputStream]
            [java.security MessageDigest]
-           [java.util Arrays HexFormat]
+           [java.util Arrays Base64 HexFormat]
            [java.util.zip GZIPInputStream]))
 
 (def ^:private immutable "public, max-age=31536000, immutable")
 
-(def ^:private M
-  {"/wb/wb.css"       "/wb/wb.4a2f00352daf5149.css"
-   "/h/fp/app.css"    "/h/fp/app.d190602d94f67ada.css"
-   "/p/fp/app.css"    "/p/fp/app.d190602d94f67ada.css"
-   "/fp/app.css"      "/fp/app.d190602d94f67ada.css"
-   "/h/fp/lib.min.js" "/h/fp/lib.min.d74bda10c61b30e6.js"})
+(def ^:private css-int "sha256-XO0S52av2DFC2n/HSZQB69qZfMXY5Wq0YEBxp3psONw=")
+(def ^:private js-int "sha256-GHfPj1jeJx0777eRqyorjraKCfJY4uoIbaYMwr47rR4=")
+
+(def ^:private M0
+  "The manifest of the base's own linked files: wb.css; htmx and nav.js."
+  {:css {:path "/wb/base-5ced12e7.css" :integrity css-int :members ["/wb/wb.css"]}
+   :js  {:path "/wb/base-1877cf8f.js" :integrity js-int :members ["/wb/htmx.min.js" "/wb/nav.js"]}})
 
 (defn- config [& {:as extra}]
   (merge {:routes  [["/files/:name" {:get (fn [r] {:status 200 :body (str "ROUTE " (-> r :path-params :name))})}]]
           :session {:store (memory/memory-store)}
           :csrf    false
-          :assets  [{:path "/h/" :root "public"}]
           :plugins [{:wb.plugin/name :p :assets {:path "/p/" :root "public"}}]
           :static  {:root "public"}}
          extra))
 
 (defn- delayed
   "A handler built on first use: a refused boot is then the red of the test that uses it,
-  and the tests that do not — the fingerprint's — still name their own cause."
+  and the tests that do not still name their own cause."
   [d]
   (fn [request] (@d request)))
 
-(def ^:private app-m (delayed (delay (wb/handler (config :asset-manifest M)))))
+(def ^:private app-m (delayed (delay (wb/handler (config :asset-manifest M0)))))
 (def ^:private app-0 (delayed (delay (wb/handler (config)))))
 
 (defn- bytes-of [x]
@@ -54,16 +56,20 @@
 
 (defn- text [x] (some-> (bytes-of x) (String. "UTF-8")))
 
-(defn- sha16
+(defn- digest ^bytes [^bytes b] (.digest (MessageDigest/getInstance "SHA-256") b))
+
+(defn- sha8
   "The test's own SHA-256, so a fixture is checked without the code under test."
   [^bytes b]
-  (subs (.formatHex (HexFormat/of) (.digest (MessageDigest/getInstance "SHA-256") b)) 0 16))
+  (subs (.formatHex (HexFormat/of) (digest b)) 0 8))
 
 (defn- gunzip [^bytes b]
   (with-open [in (GZIPInputStream. (io/input-stream b)) out (ByteArrayOutputStream.)]
     (io/copy ^InputStream in out) (.toByteArray out)))
 
-(defn- res [path] (bytes-of (io/resource path)))
+(def ^:private dir "dev/arkaitz/web_base/public/")
+
+(defn- res [name] (bytes-of (io/resource (str dir name))))
 
 (defn- boot
   "`::booted`, or the refusal's data and message; anything but an ExceptionInfo is the
@@ -72,245 +78,215 @@
   (try (wb/handler cfg) ::booted
        (catch ExceptionInfo e [(ex-data e) (ex-message e)])))
 
-(deftest the-fixtures-carry-the-bytes-their-names-claim--and-the-stale-ones-do-not
-  (doseq [[path want] [["public/fp/app.d190602d94f67ada.css" "d190602d94f67ada"]
-                       ["public/fp/app.93e6799b7625a66a.css" "93e6799b7625a66a"]
-                       ["public/fp/gzbad.90c0441738e36796.css" "90c0441738e36796"]
-                       ["public/fp/gzjunk.90c0441738e36796.css" "90c0441738e36796"]
-                       ["public/fp/lib.min.d74bda10c61b30e6.js" "d74bda10c61b30e6"]
-                       ["dev/arkaitz/web_base/public/wb.4a2f00352daf5149.css" "4a2f00352daf5149"]
-                       ["dev/arkaitz/web_base/public/htmx.min.afeb0b56590b41ba.js" "afeb0b56590b41ba"]
-                       ["dev/arkaitz/web_base/public/nav.27dc4e8b5891e171.js" "27dc4e8b5891e171"]
-                       ["dev/arkaitz/web_base/public/wb.e9e550aca7ff283e.css" "e9e550aca7ff283e"]
-                       ;; The two that must NOT match their names.
-                       ["public/fp/drift.5fd4bf184d494844.css" "ba77250dd2303765"]
-                       ["public/wb/wb.4a2f00352daf5149.css" "0d62a25f480804aa"]]]
-    (is (some? (io/resource path)) (str "witness: fixture " path " is on the classpath"))
-    (is (= want (some-> (res path) sha16))
-        (str "fixture " path ": its bytes hash to " want " — the fixture changed (editor newline), not the code")))
-  (is (= "FP-CURRENT\n" (text (gunzip (res "public/fp/app.d190602d94f67ada.css.gz")))) "the honest .gz decodes to its file")
-  (is (= "GZ-HONEZT\n" (text (gunzip (res "public/fp/gzbad.90c0441738e36796.css.gz"))))
-      "gzbad's .gz decodes to OTHER bytes of the SAME length, so only a byte comparison refuses it")
-  (is (thrown? java.io.IOException (gunzip (res "public/fp/gzjunk.90c0441738e36796.css.gz"))) "gzjunk's .gz is no gzip")
-  (is (= 3 (count (set (map (comp count res) ["public/fp/app.d190602d94f67ada.css" "public/fp/app.d190602d94f67ada.css.gz"
-                                               "public/fp/app.d190602d94f67ada.css.br"]))))
-      "identity, .gz and .br of the value have three lengths, so the body says which was served"))
+(deftest the-fixtures-carry-the-bytes-their-names-claim--and-the-liars-do-not
+  (doseq [[name want] [["base-5ced12e7.css" "5ced12e7"] ["base-1877cf8f.js" "1877cf8f"] ["base-3812080f.css" "3812080f"]
+                       ["base-90c04417.css" "90c04417"] ["base-5b7fd3ff.js" "5b7fd3ff"]
+                       ;; The one that must NOT match its name.
+                       ["base-0badc0de.css" "6c21f6a7"]]]
+    (is (some? (io/resource (str dir name))) (str "witness: fixture " name " is on the classpath"))
+    (is (= want (some-> (res name) sha8))
+        (str "fixture " name ": its bytes hash to " want " — the fixture changed (editor newline), not the code")))
+  (is (= "BUNDLE-CSS-CURRENT\n" (text (gunzip (res "base-5ced12e7.css.gz")))) "the honest .gz decodes to its file")
+  (is (= "GZ-HONEZT\n" (text (gunzip (res "base-90c04417.css.gz"))))
+      "the lying .gz decodes to OTHER bytes of the SAME length, so only a byte comparison refuses it")
+  (is (thrown? java.io.IOException (gunzip (res "base-5b7fd3ff.js.gz"))) "the junk .gz is no gzip")
+  (is (= 3 (count (set (map (comp count res) ["base-5ced12e7.css" "base-5ced12e7.css.gz" "base-5ced12e7.css.br"]))))
+      "identity, .gz and .br of the CSS bundle have three lengths, so the body says which was served"))
 
-(deftest fingerprint-is-the-first-16-hex-of-sha-256--and-logical-path-strips-it-only-before-the-last-extension
-  (is (= "ba7816bf8f01cfea" (assets/fingerprint (.getBytes "abc" "UTF-8"))) "fingerprint of \"abc\": the NIST vector's first 16 hex")
-  (is (= "e3b0c44298fc1c14" (assets/fingerprint (byte-array 0))) "fingerprint of nothing: the NIST vector's first 16 hex")
-  (is (= "d190602d94f67ada" (assets/fingerprint (.getBytes "FP-CURRENT\n" "UTF-8"))) "fingerprint of a fixture: shasum's")
-  (doseq [[path want] [["/ui/htmx.min.0123456789abcdef.js" "/ui/htmx.min.js"]
-                       ["/ui/kit.0123456789abcdef.css" "/ui/kit.css"]
-                       ["/ui/htmx.0123456789abcdef.min.js" nil]
-                       ["/ui/kit.0123456789ABCDEF.css" nil]
-                       ["/ui/kit.0123456789abcde.css" nil]
-                       ["/ui/kit.0123456789abcdef0.css" nil]
-                       ["/ui.0123456789abcdef.d/kit.css" nil]
-                       ["/ui/kit.0123456789abcdef" nil]
-                       ["/ui/kit.css" nil]
-                       ["/ui/kit.0123456789abcdef.css.gz" nil]]]
-    (is (= want (assets/logical-path path)) (str "logical-path " path))))
+(deftest fingerprint-and-integrity-match-vectors-computed-outside-the-jvm--and-the-bundle-shape-is-exactly-its-own
+  (doseq [[in fp integrity] [["abc" "ba7816bf" "sha256-ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0="]
+                             ["" "e3b0c442" "sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU="]
+                             ["wb-3" "0267f8f4" "sha256-Amf49My3mMX+lQ6h3CKXrNErlG2JVgt5GsZqzCSeezI="]]
+          :let [b (.getBytes ^String in "UTF-8")]]
+    (is (= fp (assets/fingerprint b)) (str "fingerprint of " (pr-str in) ": shasum's first 8 hex"))
+    (is (= integrity (assets/integrity b)) (str "integrity of " (pr-str in) ": openssl's, standard base64 with padding")))
+  (is (= ["/wb/base-5ced12e7.css" "/wb/base-1877cf8f.js"] [(assets/bundle-path :css "5ced12e7") (assets/bundle-path :js "1877cf8f")])
+      "a bundle's path, by kind")
+  (doseq [[path want] [["/wb/base-0267f8f4.js" true] ["/wb/base-0267f8f4.css" true]
+                       ["/wb/base-0267F8F4.js" false] ["/wb/base-0267f8f.js" false] ["/wb/base-0267f8f40.js" false]
+                       ["/wb/base-0267f8f4.mjs" false] ["/x/wb/base-0267f8f4.js" false] ["/wb/x/base-0267f8f4.js" false]
+                       ["/wb/base-0267f8f4.js\n" false] [nil false] ["/wb/base-0267f8f4.css.gz" false] ["/wb/wb.css" false]]]
+    (is (= want (assets/bundle-path? path)) (str "bundle-path? " (pr-str path)))))
 
-(defn- seen [r]
-  (let [h (:headers r)]
-    {:status (:status r) :cc (get h "Cache-Control") :encoding (get h "Content-Encoding") :vary (get h "Vary")
-     :type (get h "Content-Type") :length (get h "Content-Length") :lm (get h "Last-Modified")
-     :cookie (get h "Set-Cookie") :body (bytes-of (:body r))}))
+(defn- refused [k message]
+  [{:config-key [:asset-manifest k]} (str "web-base: :asset-manifest " (pr-str k) " " message)])
 
-(defn- GET [app path & headers]
-  (seen (app (reduce (fn [r [k v]] (mock/header r k v)) (mock/request :get path) (partition 2 headers)))))
-
-(deftest a-manifest-path-is-immutable-under-every-root--in-every-coding--on-its-304--and-its-logical-path-is-still-no-cache
-  (let [plain (res "public/fp/app.d190602d94f67ada.css")
-        gz    (res "public/fp/app.d190602d94f67ada.css.gz")
-        br    (res "public/fp/app.d190602d94f67ada.css.br")]
-    (doseq [root ["/h/fp/" "/p/fp/" "/fp/"]
-            :let [v (str root "app.d190602d94f67ada.css")
-                  first* (GET app-m v)]]
-      (is (= [200 immutable nil "Accept-Encoding" "text/css" nil] ((juxt :status :cc :encoding :vary :type :cookie) first*))
-          (str v ": identity, immutable, no session"))
-      (is (Arrays/equals ^bytes plain ^bytes (:body first*)) (str v ": the value's own bytes"))
-      (doseq [[ae want b] [["gzip" "gzip" gz] ["br" "br" br]]
-              :let [s (GET app-m v "Accept-Encoding" ae)]]
-        (is (= [200 immutable want "Accept-Encoding" "text/css" (str (count b))] ((juxt :status :cc :encoding :vary :type :length) s))
-            (str v ", Accept-Encoding " ae ": a manifest path is served immutable, with the negotiated variant"))
-        (is (Arrays/equals ^bytes b ^bytes (:body s)) (str v ", " ae ": the variant's bytes")))
-      (is (some? (:lm first*)) (str "witness: " v " carries a Last-Modified"))
-      (let [again (GET app-m v "If-Modified-Since" (:lm first*))]
-        (is (= [304 immutable (:lm first*)] ((juxt :status :cc :lm) again)) (str v ": its own date is a 304, still immutable")))
-      (is (= [200 immutable] ((juxt :status :cc) (GET app-m v "If-Modified-Since" "Fri, 01 Jan 2100 00:00:00 GMT")))
-          (str v ": another date is the file, immutable"))
-      (is (= [200 immutable] ((juxt :status :cc) (seen (app-m (mock/request :head v))))) (str "HEAD " v ": immutable"))
-      (let [k (GET app-m (str root "app.css"))]
-        (is (= [200 "no-cache" nil nil "FP-LOGICAL\n"] ((juxt :status :cc :encoding :vary (comp text :body)) k))
-            (str root "app.css: the logical path is served as before, no-cache"))))
-    (let [w (GET app-m "/wb/wb.4a2f00352daf5149.css")]
-      (is (= [200 immutable nil "WB-FP-CSS\n"] ((juxt :status :cc :vary (comp text :body)) w))
-          "/wb/'s value: immutable, the base's own bytes and not the :static shadow's"))
-    (is (= [200 "no-cache" true] ((juxt :status :cc #(str/starts-with? (text (:body %)) "/* web-base")) (GET app-m "/wb/wb.css")))
-        "/wb/wb.css: the logical path, no-cache")))
-
-(deftest a-fingerprint-shaped-name-the-manifest-does-not-carry-is-not-served--though-the-file-is-there--and-a-route-of-that-shape-still-answers
-  (doseq [[path body] [["/h/fp/app.93e6799b7625a66a.css" "FP-OLD-BUILD\n"] ["/p/fp/app.93e6799b7625a66a.css" "FP-OLD-BUILD\n"]
-                       ["/fp/app.93e6799b7625a66a.css" "FP-OLD-BUILD\n"] ["/wb/wb.e9e550aca7ff283e.css" "WB-OLD-BUILD\n"]]]
-    (is (= [200 "no-cache" body] ((juxt :status :cc (comp text :body)) (GET app-0 path)))
-        (str "witness (no manifest): " path " is on the classpath and served no-cache, as before"))
-    (let [s (GET app-m path)]
-      (is (= [404 "no-store" false] ((juxt :status :cc #(str/includes? (str (text (:body %))) "OLD-BUILD")) s))
-          (str path ": a previous build's file is not an asset once a manifest is configured"))))
-  (doseq [path ["/h/fp/app%2E93e6799b7625a66a.css" "/h/fp/app%2e93e6799b7625a66a.css" "/h/fp/app.93e6799b7625a66%61.css"
-                "/fp/app%2E93e6799b7625a66a.css"]]
-    (is (= [200 "FP-OLD-BUILD\n"] ((juxt :status (comp text :body)) (GET app-0 path)))
-        (str "witness (no manifest): " path " decodes to the leftover file, which the resource handler serves"))
-    (is (= 404 (:status (GET app-m path)))
-        (str path ": a percent-encoded spelling of a previous build's name is not served either")))
-  (is (= [200 immutable "FP-CURRENT\n"] ((juxt :status :cc (comp text :body)) (GET app-m "/h/fp/app%2Ed190602d94f67ada.css")))
-      "a percent-encoded spelling of the manifest's path is that path: served, immutable")
-  (let [only-h (wb/handler (config :asset-manifest {"/h/fp/app.css" "/h/fp/app.d190602d94f67ada.css"}))]
-    (is (= 200 (:status (GET only-h "/h/fp/app.d190602d94f67ada.css"))) "witness: the listed path is served")
-    (is (= 404 (:status (GET only-h "/p/fp/app.d190602d94f67ada.css")))
-        "the same file name under another root is not the manifest's path"))
-  (is (= [200 "ROUTE report.0123456789abcdef.pdf"] ((juxt :status (comp text :body)) (GET app-m "/files/report.0123456789abcdef.pdf")))
-      "a route of that shape still answers: the asset layer declines, it does not answer 404")
-  (is (= [200 "no-cache"] ((juxt :status :cc) (GET app-m "/h/host.txt"))) "an unshaped, unlisted file is served as before")
-  (let [empty-m (wb/handler (config :asset-manifest {}))]
-    (is (= [200 "no-cache" "FP-OLD-BUILD\n"] ((juxt :status :cc (comp text :body)) (GET empty-m "/h/fp/app.93e6799b7625a66a.css")))
-        "an empty manifest is no manifest")))
-
-(deftest immutable-is-put-only-on-the-file-found--never-on-what-answers-for-a-missing-one
-  (let [served #{"/x/a.0123456789abcdef.css"}
-        layer  (fn [status] (#'wb/fingerprinted (constantly {:status status :headers {} :body ""}) served))
-        cc     (fn [status] (get-in ((layer status) (mock/request :get "/x/a.0123456789abcdef.css")) [:headers "Cache-Control"]))]
-    (is (= [immutable immutable] [(cc 200) (cc 304)]) "witness: the file found, or its 304, is immutable")
-    (is (= [nil nil nil nil] [(cc 404) (cc 500) (cc 206) (cc 301)])
-        "a not-found handler's 404 for a manifest path, a failure, a part or a redirect is never kept a year")))
-
-(defn- refused [k fragment]
-  [{:config-key [:asset-manifest k]} (str "web-base: :asset-manifest " (pr-str k) " " fragment)])
-
-(defn- refusal-of
-  "The refusal as `refused` spells it: data, and the message cut to the expected length."
+(defn- prefix-of
+  "The refusal as `expected` spells it: data, and the message cut to the expected length —
+  for a message whose tail is the JDK's."
   [result expected]
   (if (vector? result)
     [(first result) (subs (second result) 0 (min (count (second result)) (count (second expected))))]
     result))
 
-(deftest the-handler-refuses-a-manifest-that-is-not-one--naming-the-entry--and-the-same-config-without-the-fault-boots
-  (is (= ::booted (boot (config :asset-manifest M))) "witness: the good manifest boots, so each refusal below is its own fault")
-  (is (= ::booted (boot (config :asset-manifest {"/h/fp/lib.min.js" "/h/fp/lib.min.d74bda10c61b30e6.js"})))
-      "witness: a value with two dots before its fingerprint boots")
-  (doseq [not-a-map [["/a"] [] false "/a"]]
-    (is (= [{:config-key [:asset-manifest]} "web-base: :asset-manifest is a map from a served path to its fingerprinted path"]
-           (boot (config :asset-manifest not-a-map)))
-        (str (pr-str not-a-map) ": not a map, even an empty or false one")))
-  (let [two (array-map "/h/fp/b-ghost.css" "/h/fp/b-ghost.d190602d94f67ada.css" "/h/fp/a-ghost.css" "/h/fp/a-ghost.d190602d94f67ada.css")
-        expected (refused "/h/fp/a-ghost.css" "names no file the base serves")]
-    (is (= expected (refusal-of (boot (config :asset-manifest two)) expected))
-        "with two faults, the first in printed order is named, whatever order the map holds them in"))
+(deftest the-boot-refuses-a-manifest-with-one-fault--naming-it--and-the-same-manifest-without-it-boots
+  (is (= ::booted (boot (config :asset-manifest M0))) "control: M0 boots, so each refusal below is its own fault")
+  (is (= ::booted (boot (config :asset-manifest nil))) "control: no manifest boots")
+  (doseq [bad [{} (dissoc M0 :js) (assoc M0 :x 1) [] "m" false]]
+    (is (= [{:config-key [:asset-manifest]} "web-base: :asset-manifest is a map of :css and :js, each {:path :integrity :members}"]
+           (boot (config :asset-manifest bad)))
+        (str (pr-str bad) ": not the two bundles")))
+  (doseq [[label m k message]
+          [["an entry with a key more" (assoc-in M0 [:css :size] 1) :css "is a map of :path, :integrity and :members, and nothing else"]
+           ["an entry without :members" (update M0 :js dissoc :members) :js "is a map of :path, :integrity and :members, and nothing else"]
+           ["an entry that is no map" (assoc M0 :css "/wb/base-5ced12e7.css") :css "is a map of :path, :integrity and :members, and nothing else"]
+           ["the script bundle as the stylesheet" (assoc M0 :css (assoc (:js M0) :members ["/wb/wb.css"])) :css
+            ":path \"/wb/base-1877cf8f.js\" is not a bundle's: /wb/base-<8 hex>.css"]
+           ["the stylesheet bundle as the script" (assoc M0 :js (assoc (:css M0) :members ["/wb/htmx.min.js" "/wb/nav.js"])) :js
+            ":path \"/wb/base-5ced12e7.css\" is not a bundle's: /wb/base-<8 hex>.js"]
+           ["a logical path" (assoc-in M0 [:css :path] "/wb/wb.css") :css ":path \"/wb/wb.css\" is not a bundle's: /wb/base-<8 hex>.css"]
+           ["no path" (assoc-in M0 [:js :path] nil) :js ":path nil is not a bundle's: /wb/base-<8 hex>.js"]
+           ["members as a list" (assoc-in M0 [:css :members] '("/wb/wb.css")) :css
+            ":members (\"/wb/wb.css\") is a vector of the paths the bundle joins"]
+           ["a member that is no path" (assoc-in M0 [:js :members] [42]) :js ":members [42] is a vector of the paths the bundle joins"]
+           ["the scripts out of order" (assoc-in M0 [:js :members] ["/wb/nav.js" "/wb/htmx.min.js"]) :js
+            "joins [\"/wb/nav.js\" \"/wb/htmx.min.js\"] where the shell links [\"/wb/htmx.min.js\" \"/wb/nav.js\"] — a build that does not match this config"]
+           ["a stylesheet more" (assoc-in M0 [:css :members] ["/wb/wb.css" "/p/x.css"]) :css
+            "joins [\"/wb/wb.css\" \"/p/x.css\"] where the shell links [\"/wb/wb.css\"] — a build that does not match this config"]
+           ["a script fewer" (assoc-in M0 [:js :members] ["/wb/htmx.min.js"]) :js
+            "joins [\"/wb/htmx.min.js\"] where the shell links [\"/wb/htmx.min.js\" \"/wb/nav.js\"] — a build that does not match this config"]
+           ["no file there" (assoc-in M0 [:css :path] "/wb/base-00000000.css") :css "→ /wb/base-00000000.css: no file the base serves is there"]
+           ["a name its bytes do not carry"
+            (assoc M0 :css {:path "/wb/base-0badc0de.css" :integrity "sha256-bCH2pxYHP0GnbASnlVyjs5XcENInn2PekMJ+T2Rq+bI=" :members ["/wb/wb.css"]})
+            :css "→ /wb/base-0badc0de.css: the bytes there fingerprint as 6c21f6a7 — a manifest from another build"]
+           ["another file's integrity" (assoc-in M0 [:css :integrity] "sha256-ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0=") :css
+            "→ /wb/base-5ced12e7.css: its :integrity is not that of the bytes there"]
+           ["the script's integrity in hex" (assoc-in M0 [:js :integrity] "1877cf8f") :js
+            "→ /wb/base-1877cf8f.js: its :integrity is not that of the bytes there"]
+           ["no integrity" (assoc-in M0 [:js :integrity] nil) :js "→ /wb/base-1877cf8f.js: its :integrity is not that of the bytes there"]
+           ["a .gz that decodes to other bytes"
+            (assoc M0 :css {:path "/wb/base-90c04417.css" :integrity "sha256-kMBEFzjjZ5ZgUzmv7lbrkABAjrq7T+NQz5IVqWtTls4=" :members ["/wb/wb.css"]})
+            :css "→ /wb/base-90c04417.css: its .gz decodes to other bytes"]]]
+    (is (= (refused k message) (boot (config :asset-manifest m))) (str label ": refused naming " k " and why")))
+  (let [expected (refused :js "has a .gz that does not decode: ")]
+    (is (= expected (prefix-of (boot (config :asset-manifest (assoc M0 :js {:path "/wb/base-5b7fd3ff.js" :members ["/wb/htmx.min.js" "/wb/nav.js"]
+                                                                             :integrity "sha256-W3/T/zumowVitM/9gw4z3LktO5EDrcxFknEMxTgbXb8="})))
+                               expected))
+        "a .gz that is no gzip: refused, the rest of the message the JDK's"))
+  (let [expected (refused :css "/wb/base-0000d1e0.css cannot be read: ")]
+    (is (= expected (prefix-of (boot (config :asset-manifest (assoc-in M0 [:css :path] "/wb/base-0000d1e0.css"))) expected))
+        "a directory where the bundle should be: refused, it cannot be read"))
   (is (= [{:config-key [:static :loader]} "web-base: :asset-manifest cannot be checked against a :static with :loader — the base reads the files of its :root"]
-         (boot (config :asset-manifest M :static {:root "public" :loader (.getContextClassLoader (Thread/currentThread))})))
+         (boot (config :asset-manifest M0 :static {:root "public" :loader (.getContextClassLoader (Thread/currentThread))})))
       "a :static with a :loader is refused beside a manifest: the base could not read what it serves")
-  (is (= [{:config-key [:static :paths]} "web-base: :asset-manifest cannot be checked against a :static with :paths — the base reads the files of its :root"]
-         (boot (config :asset-manifest M :static {:root "public" :paths {}})))
-      "a :static with :paths is refused beside a manifest")
-  (is (= ::booted (boot (config :static {:root "public" :paths {}})))
-      "witness: the same :static without a manifest boots, as before")
-  (is (= ::booted (boot (config :asset-manifest {} :static {:root "public" :paths {}})))
-      "an empty manifest beside :paths boots: there is nothing to check")
-  (is (= [{:config-key [:asset-manifest]} "web-base: :asset-manifest is a map from a served path to its fingerprinted path"]
-         (boot (config :asset-manifest ["/a"] :static {:root "public" :paths {}})))
-      "a manifest that is no map is refused as such, before the :static it sits beside")
-  (doseq [[label m k fragment]
-          [["a keyword key among strings" {:a "/x" "/h/fp/app.css" "/h/fp/app.d190602d94f67ada.css"} :a "→ \"/x\": both are local paths"]
-           ["a keyword value" {"/h/fp/app.css" :x} "/h/fp/app.css" "→ :x: both are local paths"]
-           ["another origin's value" {"/h/fp/app.css" "//evil.test/app.d190602d94f67ada.css"} "/h/fp/app.css" "→ \"//evil.test/app.d190602d94f67ada.css\": both are local paths"]
-           ["a relative key" {"h/fp/app.css" "/h/fp/app.d190602d94f67ada.css"} "h/fp/app.css" "→ \"/h/fp/app.d190602d94f67ada.css\": both are local paths"]
-           ["a fingerprinted key" {"/h/fp/app.d190602d94f67ada.css" "/h/fp/app.d190602d94f67ada.0123456789abcdef.css"}
-            "/h/fp/app.d190602d94f67ada.css" "carries a fingerprint itself"]
-           ["a value with no fingerprint" {"/h/fp/app.css" "/h/fp/app.css"} "/h/fp/app.css" "→ /h/fp/app.css: the fingerprinted path is the same path"]
-           ["a fingerprint before the first extension" {"/h/fp/lib.min.js" "/h/fp/lib.d74bda10c61b30e6.min.js"} "/h/fp/lib.min.js" "→ /h/fp/lib.d74bda10c61b30e6.min.js: the fingerprinted path is the same path"]
-           ["a value under another root" {"/h/fp/app.css" "/p/fp/app.d190602d94f67ada.css"} "/h/fp/app.css" "→ /p/fp/app.d190602d94f67ada.css: the fingerprinted path is the same path"]
-           ["a value of another file" {"/h/fp/drift.css" "/h/fp/app.d190602d94f67ada.css"} "/h/fp/drift.css" "→ /h/fp/app.d190602d94f67ada.css: the fingerprinted path is the same path"]
-           ["an uppercase fingerprint" {"/h/fp/app.css" "/h/fp/app.D190602D94F67ADA.css"} "/h/fp/app.css" "→ /h/fp/app.D190602D94F67ADA.css: the fingerprinted path is the same path"]
-           ["a key with no file" {"/h/fp/ghost.css" "/h/fp/ghost.d190602d94f67ada.css"} "/h/fp/ghost.css" "names no file the base serves"]
-           ["a value with no file" {"/h/fp/app.css" "/h/fp/app.0123456789abcdef.css"} "/h/fp/app.css" "→ /h/fp/app.0123456789abcdef.css: no file the base serves is there"]
-           ["a key under no root" {"/nowhere/app.css" "/nowhere/app.d190602d94f67ada.css"} "/nowhere/app.css" "names no file the base serves"]
-           ["a percent-encoded key" {"/h/fp/a%20b.css" "/h/fp/app.d190602d94f67ada.css"} "/h/fp/a%20b.css" "→ /h/fp/app.d190602d94f67ada.css: no percent-encoding"]
-           ["a percent-encoded value" {"/h/fp/app.css" "/h/fp/app%2Ed190602d94f67ada.css"} "/h/fp/app.css" "→ /h/fp/app%2Ed190602d94f67ada.css: no percent-encoding"]
-           ["a value that cannot be read" {"/h/fp/dir.css" "/h/fp/dir.0123456789abcdef.css"} "/h/fp/dir.css" "/h/fp/dir.0123456789abcdef.css cannot be read: "]
-           ["a key that climbs" {"/h/fp/../fp/app.css" "/h/fp/../fp/app.d190602d94f67ada.css"} "/h/fp/../fp/app.css" "names no file the base serves"]]
-          :let [expected (refused k fragment)]]
-    (is (= expected (refusal-of (boot (config :asset-manifest m)) expected))
-        (str label ": refused naming [:asset-manifest " (pr-str k) "] and why"))))
+  (is (= ::booted (boot (config :static {:root "public" :loader (.getContextClassLoader (Thread/currentThread))})))
+      "control: the same :static without a manifest boots"))
 
-(deftest a-manifest-from-another-build-refuses-the-boot--the-bytes-are-re-hashed--through-the-root-that-serves-them--and-a-gz-that-lies-too
-  (is (= ::booted (boot (config :asset-manifest M)))
-      "witness: M boots — its value has an honest .gz and a .br the JDK cannot decode, which is not refused")
-  (doseq [root ["/h/fp/" "/p/fp/" "/fp/"]
-          [stem value fragment] [["drift" "drift.5fd4bf184d494844.css" ": the bytes there fingerprint as ba77250dd2303765 — a manifest from another build"]
-                                 ["gzbad" "gzbad.90c0441738e36796.css" ": its .gz decodes to other bytes"]
-                                 ["gzjunk" "gzjunk.90c0441738e36796.css" ": has a .gz that does not decode: "]]
-          :let [k (str root stem ".css") v (str root value)
-                expected (if (= stem "gzjunk")
-                           (refused k (subs fragment 2))
-                           (refused k (str "→ " v fragment)))]]
-    (is (= expected (refusal-of (boot (config :asset-manifest {k v})) expected))
-        (str k " → " v ": refused, naming the entry and the bytes")))
-  (is (= ::booted (boot (config :static {:root "public/fp"} :asset-manifest {"/app.css" "/app.d190602d94f67ada.css"})))
-      ":static's own :root is where the bytes are read, as they are served")
-  (is (= [200 immutable "FP-CURRENT\n"]
-         ((juxt :status :cc (comp text :body))
-          (GET (wb/handler (config :static {:root "public/fp"} :asset-manifest {"/app.css" "/app.d190602d94f67ada.css"})) "/app.d190602d94f67ada.css")))
-      "and served from there, immutable")
-  (is (= ::booted (boot (config :static {} :asset-manifest {"/fp/app.css" "/fp/app.d190602d94f67ada.css"})))
-      "a :static with no :root reads public, reitit's default, as it serves")
-  (let [expected (refused "/fp/app.css" "names no file the base serves")]
-    (is (= expected (refusal-of (boot (-> (config :asset-manifest {"/fp/app.css" "/fp/app.d190602d94f67ada.css"}) (dissoc :static))) expected))
-        "without :static nothing is served at /, so an entry there is refused"))
-  (is (= ::booted (boot (config :asset-manifest {"/wb/wb.css" "/wb/wb.4a2f00352daf5149.css"})))
-      "the /wb/ value is re-hashed from the base's root, which serves it, not from the :static shadow beside it"))
+(deftest a-manifest-built-for-other-plugins-refuses-the-boot--naming-the-kind--and-one-built-for-them-boots
+  (let [plugin {:wb.plugin/name :q :assets {:path "/q/" :root "public"} :stylesheets ["/q/x.css"] :scripts ["/q/x.js"]}
+        built  (-> M0 (assoc-in [:css :members] ["/wb/wb.css" "/q/x.css"]) (assoc-in [:js :members] ["/wb/htmx.min.js" "/wb/nav.js" "/q/x.js"]))]
+    (is (= ::booted (boot (config :asset-manifest built :plugins [plugin]))) "control: a manifest joining the plugin's files boots beside it")
+    (is (= (refused :css "joins [\"/wb/wb.css\"] where the shell links [\"/wb/wb.css\" \"/q/x.css\"] — a build that does not match this config")
+           (boot (config :asset-manifest M0 :plugins [plugin])))
+        "a plugin added since the build: refused, naming the stylesheet bundle first")
+    (is (= (refused :js "joins [\"/wb/htmx.min.js\" \"/wb/nav.js\"] where the shell links [\"/wb/htmx.min.js\" \"/wb/nav.js\" \"/q/x.js\"] — a build that does not match this config")
+           (boot (config :asset-manifest (assoc M0 :css (:css built)) :plugins [plugin])))
+        "and the script bundle when only that one is stale")
+    (is (= (refused :css "joins [\"/wb/wb.css\" \"/q/x.css\"] where the shell links [\"/wb/wb.css\"] — a build that does not match this config")
+           (boot (config :asset-manifest built)))
+        "a plugin removed since the build: refused too")
+    (is (= (refused :js "joins [\"/wb/htmx.min.js\" \"/wb/nav.js\"] where the shell links [\"/wb/htmx.min.js\" \"/wb/nav.js\" \"/h.js\"] — a build that does not match this config")
+           (boot (config :asset-manifest M0 :scripts ["/h.js"])))
+        "the host's own script, added since the build")))
 
-(defn- hrefs [html] (mapv second (re-seq #"<link[^>]* href=\"([^\"]+)\"" html)))
-(defn- srcs [html] (mapv second (re-seq #"<script[^>]* src=\"([^\"]+)\"" html)))
+(defn- seen [r]
+  (let [h (:headers r)]
+    {:status (:status r) :cc (get h "Cache-Control") :encoding (get h "Content-Encoding") :vary (get h "Vary")
+     :type (get h "Content-Type") :lm (get h "Last-Modified") :cookie (get h "Set-Cookie") :body (bytes-of (:body r))}))
 
-(def ^:private shell-manifest
-  (merge M {"/wb/htmx.min.js" "/wb/htmx.min.afeb0b56590b41ba.js"
-            "/wb/nav.js"      "/wb/nav.27dc4e8b5891e171.js"}))
+(defn- GET [app path & headers]
+  (seen (app (reduce (fn [r [k v]] (mock/header r k v)) (mock/request :get path) (partition 2 headers)))))
 
-(defn- shell-config [& {:as extra}]
-  (merge (config)
-         {:routes      [["/page" {:get (fn [r] {:status 200 :headers {"Content-Type" "text/html; charset=utf-8"}
-                                                :body (str "<!DOCTYPE html>"
-                                                           (dev.arkaitz.web-base.render/html
-                                                            (shell/page {:request r :content [:p "x"]})))})}]]
-          :stylesheets ["/h/fp/app.css" "/h/host.css"]
-          :scripts     ["/h/fp/lib.min.js" "/h/plain.js"]
-          :plugins     [{:wb.plugin/name :p :assets {:path "/p/" :root "public"} :stylesheets ["/p/fp/app.css"]}]
-          :error-layout (fn [slots] (shell/page slots))}
-         extra))
+(deftest a-bundle-of-the-manifest-is-immutable--in-every-coding--on-its-304--and-nothing-else-is
+  (let [css (GET app-m "/wb/base-5ced12e7.css")]
+    (is (= [200 immutable nil "Accept-Encoding" "text/css" nil "BUNDLE-CSS-CURRENT\n"]
+           ((juxt :status :cc :encoding :vary :type :cookie (comp text :body)) css))
+        "the stylesheet bundle: identity, immutable, no session")
+    (doseq [[ae want file] [["br" "br" "base-5ced12e7.css.br"] ["gzip" "gzip" "base-5ced12e7.css.gz"]]
+            :let [s (GET app-m "/wb/base-5ced12e7.css" "Accept-Encoding" ae)]]
+      (is (= [200 immutable want "Accept-Encoding" "text/css"] ((juxt :status :cc :encoding :vary :type) s))
+          (str "Accept-Encoding " ae ": the variant, immutable"))
+      (is (Arrays/equals ^bytes (res file) ^bytes (:body s)) (str ae ": the variant's own bytes")))
+    (is (some? (:lm css)) "witness: the bundle carries a Last-Modified")
+    (is (= [304 immutable] ((juxt :status :cc) (GET app-m "/wb/base-5ced12e7.css" "If-Modified-Since" (:lm css))))
+        "its own date: a 304, still immutable"))
+  (is (= [200 immutable nil "BUNDLE-JS-CURRENT\n"] ((juxt :status :cc :vary (comp text :body)) (GET app-m "/wb/base-1877cf8f.js")))
+      "the script bundle, which has no coded sibling: immutable, no Vary")
+  (is (= [200 immutable "BUNDLE-JS-CURRENT\n"] ((juxt :status :cc (comp text :body)) (GET app-m "/wb/base-1877cf8f%2ejs")))
+      "a percent-encoded spelling of a bundle's path is that path")
+  (doseq [path ["/wb/base-3812080f.css" "/wb/base-3812080f%2ecss"]]
+    (is (= [200 "no-cache" "BUNDLE-CSS-STALE\n"] ((juxt :status :cc (comp text :body)) (GET app-0 path)))
+        (str "control (no manifest): " path " is on the classpath and served no-cache"))
+    (let [s (GET app-m path)]
+      (is (= [404 false] [(:status s) (str/includes? (str (text (:body s))) "BUNDLE-CSS-STALE")])
+          (str path ": a bundle a previous build left is not served once a manifest names others"))))
+  (doseq [path ["/wb//base-3812080f.css" "/wb/./base-3812080f.css" "/wb/base-3812080f.css/" "/wb/BASE-3812080F.CSS"]]
+    (let [s (GET app-m path)]
+      (is (= [404 false] [(:status s) (str/includes? (str (text (:body s))) "BUNDLE-CSS-STALE")])
+          (str path ": another spelling a resource handler may resolve to that file is not served either"))))
+  (is (= [200 "no-cache" "STATIC-STALE\n"] ((juxt :status :cc (comp text :body)) (GET app-0 "/wb/base-aaaaaaaa.css")))
+      "control (no manifest): a bundle-shaped file under the host's :static root, which answers /wb/ paths the base's root does not hold")
+  (is (= 404 (:status (GET app-m "/wb/base-aaaaaaaa.css")))
+      "with a manifest it is not served from there either: every root the base serves is guarded, not the base's alone")
+  (is (= [200 "no-cache"] ((juxt :status :cc) (GET app-0 "/wb/base-5ced12e7.css")))
+      "without a manifest a bundle-shaped file is an ordinary file: immutable comes from the manifest, not the name")
+  (is (= [200 "no-cache" true] ((juxt :status :cc #(str/starts-with? (text (:body %)) "/* web-base")) (GET app-m "/wb/wb.css")))
+      "a member's own path is still served, no-cache")
+  (is (= [200 "ROUTE base-00000000.css"] ((juxt :status (comp text :body)) (GET app-m "/files/base-00000000.css")))
+      "a route answers a bundle-like name outside /wb/: the shape is the base's alone"))
 
-(deftest the-shell-links-every-stylesheet-and-script-at-its-manifest-path--and-any-other-at-its-own--on-an-error-page-too
-  (let [with    (wb/handler (shell-config :asset-manifest shell-manifest))
-        without (wb/handler (shell-config))
-        page    (text (:body (with (mock/request :get "/page"))))
-        plain   (text (:body (without (mock/request :get "/page"))))]
-    (is (= ["/wb/wb.css" "/p/fp/app.css" "/h/fp/app.css" "/h/host.css"] (hrefs plain))
-        "control (no manifest): stylesheets in order — the base's, the plugins', the host's — at their own paths")
-    (is (= ["/wb/htmx.min.js" "/wb/nav.js" "/h/fp/lib.min.js" "/h/plain.js"] (srcs plain))
-        "control (no manifest): scripts in order at their own paths")
-    (is (= ["/wb/wb.4a2f00352daf5149.css" "/p/fp/app.d190602d94f67ada.css" "/h/fp/app.d190602d94f67ada.css" "/h/host.css"] (hrefs page))
-        "stylesheets, in order: each at its manifest path when it has one, at its own otherwise")
-    (is (= ["/wb/htmx.min.afeb0b56590b41ba.js" "/wb/nav.27dc4e8b5891e171.js" "/h/fp/lib.min.d74bda10c61b30e6.js" "/h/plain.js"]
-           (srcs page))
-        "scripts — the base's, then the config's — each at its manifest path when it has one")
-    (is (= 6 (count (filter (set (vals shell-manifest)) (concat (hrefs page) (srcs page)))))
-        "witness: six linked paths are fingerprinted, so the loop below checks six")
-    (doseq [p (concat (hrefs page) (srcs page)) :when (contains? (set (vals shell-manifest)) p)]
-      (is (= [200 immutable] ((juxt :status :cc) (GET with p))) (str p ": what the shell links is what the asset layer serves, immutable")))
-    (is (= [] (hrefs (text (:body ((wb/handler (dissoc (shell-config :asset-manifest shell-manifest) :error-layout))
-                                    (mock/request :get "/nope"))))))
-        "witness: the default error page links nothing, which is why this host has an error layout")
-    (let [e (with (mock/request :get "/nope"))]
-      (is (= [404 "/wb/wb.4a2f00352daf5149.css"] [(:status e) (first (hrefs (text (:body e))))])
-          "an error page drawn by the shell links the manifest's paths too"))))
+(deftest immutable-is-put-only-on-the-file-found--never-on-what-answers-for-a-missing-one
+  (let [served #{"/wb/base-5ced12e7.css"}
+        layer  (fn [status] (#'wb/bundles-only (constantly {:status status :headers {} :body ""}) served))
+        cc     (fn [status] (get-in ((layer status) (mock/request :get "/wb/base-5ced12e7.css")) [:headers "Cache-Control"]))]
+    (is (= [immutable immutable] [(cc 200) (cc 304)]) "witness: the file found, or its 304, is immutable")
+    (is (= [nil nil nil nil] [(cc 404) (cc 500) (cc 206) (cc 301)])
+        "a not-found handler's 404 for a bundle, a failure, a part or a redirect is never kept a year")))
+
+(deftest linked-is-what-a-page-links--the-bases-first--each-once
+  (is (= {:css ["/wb/wb.css" "/a.css" "/b.css"] :js ["/wb/htmx.min.js" "/wb/nav.js" "/a.js"]}
+         (shell/linked ["/a.css" "/b.css"] ["/a.js"]))
+      "the base's stylesheet, then the config's; htmx and nav.js, then the config's scripts")
+  (is (= {:css ["/wb/wb.css" "/a.css"] :js ["/wb/htmx.min.js" "/wb/nav.js" "/a.js"]}
+         (shell/linked ["/wb/wb.css" "/a.css"] ["/wb/nav.js" "/a.js"]))
+      "a config naming a file the base links already: linked once, at the base's place — as the build joins it, which refuses one twice")
+  (is (= {:css ["/wb/wb.css"] :js ["/wb/htmx.min.js" "/wb/nav.js"]} (shell/linked nil nil)) "nothing of the config's: the base's alone"))
+
+(defn- asset-tags [html] (vec (re-seq #"<link[^>]*>|<script[^>]*></script>" (str html))))
+
+(defn- nonce-of [response]
+  (second (re-find #"script-src 'nonce-([A-Za-z0-9+/]{22}==)'" (str (get-in response [:headers "Content-Security-Policy"])))))
+
+(deftest the-shell-links-the-two-bundles-and-nothing-else--with-integrity-and-the-nonce--and-each-file-without-a-manifest
+  (let [plugin  {:wb.plugin/name :q :assets {:path "/q/" :root "public"} :stylesheets ["/q/x.css"] :scripts ["/q/x.js"]}
+        built   (-> M0 (assoc-in [:css :members] ["/wb/wb.css" "/q/x.css"]) (assoc-in [:js :members] ["/wb/htmx.min.js" "/wb/nav.js" "/q/x.js"]))
+        seen-rq (atom nil)
+        mk      (fn [& extra] (wb/handler (apply config :plugins [plugin] :security {:csp "script-src 'nonce-{nonce}'"} :error-layout shell/page
+                                                 :routes [["/page" {:wb/layouts [shell/page] :get (fn [r] (reset! seen-rq r) {:status 200 :body [:p "x"]})}]
+                                                          ["/boom" {:wb/layouts [shell/page] :get (fn [_] (throw (ex-info "boom" {})))}]]
+                                                 extra)))
+        with    (mk :asset-manifest built)
+        without (mk)
+        bundled (fn [r] [(str "<link href=\"/wb/base-5ced12e7.css\" integrity=\"" css-int "\" rel=\"stylesheet\">")
+                         (str "<script defer integrity=\"" js-int "\" nonce=\"" (nonce-of r) "\" src=\"/wb/base-1877cf8f.js\"></script>")])]
+    (let [a (with (mock/request :get "/page")) b (with (mock/request :get "/page"))]
+      (is (every? string? [(nonce-of a) (nonce-of b)]) "witness: each response's CSP header carries a nonce")
+      (is (not= (nonce-of a) (nonce-of b)) "witness: and the nonce is the response's own")
+      (is (= (bundled a) (asset-tags (:body a))) "a page links the two bundles, each with its integrity, the script under the nonce — and nothing else")
+      (is (= {:css {:path "/wb/base-5ced12e7.css" :integrity css-int} :js {:path "/wb/base-1877cf8f.js" :integrity js-int}}
+             (:wb/bundles @seen-rq))
+          "the request carries the bundles' paths and integrity, not what they join"))
+    (doseq [path ["/nowhere" "/boom"]
+            :let [r (with (mock/request :get path))]]
+      (is (= [(if (= path "/boom") 500 404) (bundled r)] [(:status r) (asset-tags (:body r))])
+          (str path ": an error page drawn with the shell links the bundles too")))
+    (is (= [] (asset-tags (:body ((wb/handler (dissoc (config :asset-manifest M0) :error-layout)) (mock/request :get "/nowhere")))))
+        "control: the base's own error page links nothing, which is why this host's error layout is the shell")
+    (let [r (without (mock/request :get "/page")) n (nonce-of r)]
+      (is (= ["<link href=\"/wb/wb.css\" rel=\"stylesheet\">" "<link href=\"/q/x.css\" rel=\"stylesheet\">"
+              (str "<script defer nonce=\"" n "\" src=\"/wb/htmx.min.js\"></script>")
+              (str "<script defer nonce=\"" n "\" src=\"/wb/nav.js\"></script>")
+              (str "<script defer nonce=\"" n "\" src=\"/q/x.js\"></script>")]
+             (asset-tags (:body r)))
+          "without a manifest: each file the shell links, without integrity")
+      (is (not (contains? @seen-rq :wb/bundles)) "and the request carries no bundles"))))

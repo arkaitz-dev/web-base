@@ -45,6 +45,7 @@
             [dev.arkaitz.web-base.security :as security]
             [dev.arkaitz.web-base.server :as server]
             [dev.arkaitz.web-base.session :as session]
+            [dev.arkaitz.web-base.shell :as shell]
             [clojure.java.io :as io]
             [clojure.string :as str]
             [clojure.tools.logging :as tools-log]
@@ -582,16 +583,23 @@
           (some-> answer (assoc-in [:headers "Vary"] "Accept-Encoding")))))))
 
 (def ^:private immutable
-  "A fingerprinted path names its bytes: another version is another path, so a browser
-  keeps it a year and never asks."
+  "A bundle's path names its bytes: another version is another path, so a browser keeps
+  it a year and never asks."
   "public, max-age=31536000, immutable")
 
-(defn- fingerprinted
-  "`handler`, answering a path of the manifest's `served` set `immutable` when it finds
-  the file (a 200, or a 304 for it), and leaving any other path whose last segment carries
-  a fingerprint before its extension unanswered — a file a previous build left behind is
-  not the one the manifest names. The path is read decoded, as the resource handler finds
-  the file by it: `%2e` is a dot. Without a manifest, `handler` itself."
+(def ^:private bundle-spelling
+  "A path a resource handler may resolve to a bundle's file: its last segment a bundle's
+  name in any case — a file system may not tell them apart — maybe followed by a slash,
+  whatever segments come before it."
+  #"(?i)/base-[0-9a-f]{8}\.(?:css|js)/?$")
+
+(defn- bundles-only
+  "`handler`, answering a bundle of the manifest — a path of `served` — `immutable` when it
+  finds the file (a 200, or a 304 for it), and leaving any other path spelt like a bundle
+  unanswered: a bundle a previous build left behind is not the one the manifest names. The
+  path is read decoded, as the resource handler finds the file by it: `%2e` is a dot. A
+  host's own file named like a bundle is therefore not served beside a manifest. Without
+  a manifest, `handler` itself."
   [handler served]
   (if (empty? served)
     handler
@@ -600,11 +608,11 @@
         (cond (contains? served uri)    (let [response (handler request)]
                                           (cond-> response
                                             (#{200 304} (:status response)) (assoc-in [:headers "Cache-Control"] immutable)))
-              (assets/logical-path uri) nil
+              (re-find bundle-spelling uri) nil
               :else                     (handler request))))))
 
 (defn- asset-handler [options served render]
-  (refusing-unread (revalidated (fingerprinted (unchanged-exactly (dated (precompressed (ring/create-resource-handler options) options)))
+  (refusing-unread (revalidated (bundles-only (unchanged-exactly (dated (precompressed (ring/create-resource-handler options) options)))
                                                served))
                    render))
 
@@ -772,14 +780,14 @@
     (throw (ex-info (str "web-base: script " twice " is given twice") {:config-key [:scripts twice]}))))
 
 (defn- wrap-page-assets
-  "Puts `:wb/stylesheets`, `:wb/site-scripts` and `:wb/asset-paths` — the manifest — on
-  every request, each only when there is one, outermost, so the shell links them on a page
-  and on an error page alike."
+  "Puts `:wb/stylesheets`, `:wb/site-scripts` and `:wb/bundles` — the manifest's two
+  bundles, each `{:path :integrity}` — on every request, each only when there is one,
+  outermost, so the shell links them on a page and on an error page alike."
   [handler stylesheets scripts manifest]
   (let [extra (cond-> {}
                 (seq stylesheets) (assoc :wb/stylesheets (vec stylesheets))
                 (seq scripts)     (assoc :wb/site-scripts (vec scripts))
-                (seq manifest)    (assoc :wb/asset-paths manifest))]
+                (seq manifest)    (assoc :wb/bundles (update-vals manifest #(select-keys % [:path :integrity]))))]
     (if (empty? extra)
       handler
       (fn [request] (handler (merge request extra))))))
@@ -850,12 +858,13 @@
                   own, under the CSP nonce: a page has no scripts of its own (optional,
                   since 0.25.0)
     :plugins      values that contribute these same keys, merged by `expand` (optional)
-    :asset-manifest  `{\"/ui/kit.css\" \"/ui/kit.<fingerprint>.css\"}`, written by a build
-                  (`dev.arkaitz.web-base.assets`): each fingerprinted path is served
-                  `immutable` and linked by the shell in place of its logical one, and any
-                  other fingerprinted name is not served; checked here against the bytes
-                  served, so a manifest from another build refuses to start (optional, since
-                  0.30.0)
+    :asset-manifest  `{:css {:path :integrity :members} :js {…}}`, written by a release
+                  build (`dev.arkaitz.web-base.optimise`): the two bundles are served
+                  `immutable` and linked by the shell, each with its `integrity`, in place
+                  of the files they join, and any other bundle-shaped name is not served;
+                  checked here against the bytes served and against what the shell links, so
+                  a manifest from another build, or from one that left a file out, refuses
+                  to start (optional, since 0.30.0; this shape since 0.31.0)
 
   Unknown keys are the host's own business — all but the names above, `:assets`,
   `:stylesheets` and `:plugins` among them since 0.11.0, `:scripts` since 0.25.0. Inside the maps the base owns —
@@ -898,7 +907,7 @@
     (check-assets! assets stylesheets router sessionless)
     (check-site-scripts! scripts)
     (check-static-readable! asset-manifest static)
-    (assets/check-manifest! asset-manifest (partial resource-of (asset-roots assets static)))
+    (assets/check-manifest! asset-manifest (partial resource-of (asset-roots assets static)) (shell/linked stylesheets scripts))
     (let [body-limit    (or max-body-bytes security/default-max-body-bytes)
           multipart-for (multipart-spec router body-limit)]
     ;; The router rides on the handler's metadata, where `reitit.ring/get-router` and
@@ -921,7 +930,7 @@
         ;; base's rendered 500, not a raw exception at the adapter. Outside i18n, so it
         ;; renders without a negotiated locale.
         ((:wrap (error/middleware bare-error)))
-        (->> (with-assets assets static (set (vals asset-manifest)) (sessionless-handler sessionless bare-error) bare-error))
+        (->> (with-assets assets static (set (map :path (vals asset-manifest))) (sessionless-handler sessionless bare-error) bare-error))
         ;; Outside the assets and the sessionless routes, so no path reads a body the
         ;; limit has not seen. A body read past it throws the 413 datum wherever it is
         ;; read, and the error boundary around the reader renders it. A declared length

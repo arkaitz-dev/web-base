@@ -1,19 +1,20 @@
 (ns dev.arkaitz.web-base.optimise
   "The build step behind `:asset-manifest` (since 0.30.0): run by a host's `build.clj`
-  before its uberjar, never at run time. For every stylesheet and script under the asset
-  roots it is given, it writes the file again under its fingerprinted name — a stylesheet
-  minified first — with a `.gz` and a `.br` beside it when they are smaller, and returns
-  the manifest from each served path to its fingerprinted one, written as EDN when asked.
+  before its uberjar, never at run time. It joins the stylesheets a page links into one
+  file and its scripts into another (since 0.31.0), in the order the shell links them — a
+  stylesheet minified first — each named by its bytes under the base's `/wb/`, with a `.gz`
+  and a `.br` beside it when they are smaller, and returns the manifest naming the two,
+  written as EDN when asked.
 
   It reads each root through `:classpath` in order, the first entry holding a file
   winning, as the JVM would serve it; so a step that rewrites a library's file first —
-  writes it into `:out`, which comes first — is optimised in its rewritten form. Run it on
-  a clean `:out`: a fingerprinted file a previous build left there is never served, but it
-  is shipped."
+  writes it into `:out`, which comes first — is joined in its rewritten form. Run it on a
+  clean `:out`: a bundle a previous build left there is never served, but it is shipped."
   (:require [clojure.java.io :as io]
             [clojure.pprint :as pprint]
             [clojure.string :as str]
-            [dev.arkaitz.web-base.assets :as assets])
+            [dev.arkaitz.web-base.assets :as assets]
+            [dev.arkaitz.web-base.render :as render])
   (:import [java.io ByteArrayOutputStream File IOException]
            [java.nio.file FileVisitOption LinkOption]
            [java.util Locale]
@@ -324,7 +325,7 @@
 
 ;; --- Reading the roots ----------------------------------------------------------------
 
-(defn- optimised? [rel] (and (re-find #"\.(css|js)$" rel) (nil? (assets/logical-path (str "/" rel)))))
+(defn- asset? [rel] (boolean (re-find #"\.(css|js)$" rel)))
 
 (defn- checked-rel
   "`rel`, a path under a root, refused when a segment of it would leave that root or
@@ -351,7 +352,7 @@
             (into {} (for [^java.nio.file.Path f (iterator-seq (.iterator paths))
                            :when (Files/isRegularFile f (make-array LinkOption 0))
                            :let [rel (str/replace (str (.relativize base f)) File/separator "/")]
-                           :when (optimised? rel)]
+                           :when (asset? rel)]
                        [(checked-rel rel (str entry)) (Files/readAllBytes f)])))
           (catch java.io.UncheckedIOException e
             (throw (ex-info (str "web-base optimise: cannot read " dir ": " (.getMessage e)) {:entry (str entry)} e)))
@@ -367,7 +368,7 @@
                        :let [name (.getName e)]
                        :when (and (not (.isDirectory e)) (str/starts-with? name prefix))
                        :let [rel (subs name (count prefix))]
-                       :when (optimised? rel)]
+                       :when (asset? rel)]
                    [(checked-rel rel (str entry "!" name)) (with-open [in (.getInputStream jar e)] (.readAllBytes in))]))))
 
     :else {}))
@@ -395,60 +396,109 @@
   (io/make-parents f)
   (with-open [o (io/output-stream f)] (.write o b)))
 
+(defn- check-bundles!
+  "Refuses `bundles` unless it is `{:css [...] :js [...]}`, each a vector of local paths,
+  none twice."
+  [bundles]
+  (when-not (and (map? bundles) (= #{:css :js} (set (keys bundles))))
+    (throw (ex-info (str "web-base optimise: :bundles is {:css [...] :js [...]}, the paths each bundle joins in order — "
+                         (pr-str bundles))
+                    {:bundles bundles})))
+  (doseq [[k paths] bundles]
+    (when-not (and (vector? paths) (seq paths) (every? render/local-path? paths) (apply distinct? paths))
+      (throw (ex-info (str "web-base optimise: :bundles " k " is a vector of local paths, each once — " (pr-str paths))
+                      {:bundles bundles})))))
+
+(defn- placed-rule
+  "The first `@import`, `@charset` or `@namespace` of stylesheet `css`, or nil. Each is
+  honoured only at the head of a stylesheet, so inside a joined one the browser drops it
+  without a word. One spelt with an escape (`@\\69mport`) is not seen."
+  [css]
+  (some (fn [[kind text]] (when (= :text kind) (re-matches #"(?i)@(?:import|charset|namespace)" text))) (lex css)))
+
+(defn- joined
+  "The bytes of bundle `kind`: each of `paths`, read where `member-bytes` finds it — a
+  stylesheet minified — in order, a stylesheet after a newline, a script after `;` on a
+  line of its own, so a script that ends without one, or inside a line comment, cannot
+  run into the next. A member's leading byte-order mark is dropped: inside the bundle it
+  would be part of whatever follows it. A member is refused when its extension is not its
+  kind's, and a stylesheet that holds a rule only the head of a sheet may hold."
+  ^bytes [kind paths member-bytes]
+  (let [ext   (str "." (assets/kinds kind))
+        texts (for [p paths]
+                (do (when-not (str/ends-with? p ext)
+                      (throw (ex-info (str "web-base optimise: " p " is in the " (name kind) " bundle, which joins " ext " files")
+                                      {:member p})))
+                    (let [text (str/replace-first (String. ^bytes (member-bytes p) "UTF-8") #"^\uFEFF" "")]
+                      (if (= :css kind)
+                        (do (when-let [rule (placed-rule text)]
+                              (throw (ex-info (str "web-base optimise: " p " holds " rule ", which a browser honours only at the"
+                                                   " head of a stylesheet — inside the bundle it would be dropped")
+                                              {:member p})))
+                            (minify-css text))
+                        text))))]
+    (.getBytes ^String (str/join (if (= :css kind) "\n" "\n;\n") (doall texts)) "UTF-8")))
+
 (defn optimise!
-  "Optimises every stylesheet and script under `:roots` — `[{:path \"/ui/\" :root
-  \"classpath/prefix\"}]`, the base's own being `assets/base-root` — read through
-  `:classpath` (directories and jars, `:out` first), into `:out`, and answers the
+  "Joins the paths `:bundles` names — `{:css [...] :js [...]}`, in the order the shell
+  links them (`shell/linked`) — into one stylesheet and one script, each read under the
+  first of `:roots` (`[{:path \"/ui/\" :root \"classpath/prefix\"}]`, the base's own
+  being `assets/base-root`) whose path it starts with, through `:classpath` (directories
+  and jars, `:out` first); writes them into `:out` under the base's root, and answers the
   manifest. `:manifest`, a path under `:out`, also writes it there as EDN. `:brotli` names
   the program (\"brotli\" by default), `:timeout-ms` bounds each run of it.
 
-  Before answering it checks its own output as the base checks a manifest at boot."
-  [{:keys [roots classpath out manifest brotli timeout-ms]
+  Before answering it reads back what it wrote — each bundle's bytes against its name and
+  integrity, a `.gz` decoded — as the base reads a manifest at boot."
+  [{:keys [roots classpath out bundles manifest brotli timeout-ms]
     :or   {brotli "brotli" timeout-ms default-timeout-ms}}]
   (doseq [{:keys [path root] :as r} roots]
     (when-not (and (string? path) (re-matches #"/(?:[^/\\]+/)*" path))
       (throw (ex-info (str "web-base optimise: a root's :path starts and ends with / — " (pr-str r)) {:root r})))
     (when-not (and (string? root) (re-matches #"[^/\\]+(?:/[^/\\]+)*" root) (not-any? #{"." ".."} (str/split root #"/")))
       (throw (ex-info (str "web-base optimise: a root's :root is a classpath prefix with no / at its ends — " (pr-str r)) {:root r}))))
+  (check-bundles! bundles)
+  (when-not (or (nil? manifest) (and (string? manifest) (seq manifest) (not (str/starts-with? manifest "/"))
+                                     (not-any? #{"" "." ".."} (str/split manifest #"[/\\]" -1))))
+    (throw (ex-info (str "web-base optimise: :manifest is a path under :out — " (pr-str manifest)) {:manifest manifest})))
   (let [out     (io/file out)
         entries (cons out (remove #(= (.getCanonicalFile (io/file %)) (.getCanonicalFile out)) (map io/file classpath)))
         sources (into {} (for [{:keys [root]} roots] [root (files-of entries root)]))
         ;; A root may hold no stylesheet or script — images alone, fonts — but one with
-        ;; nothing at all is misspelt, and would ship its files unoptimised in silence.
+        ;; nothing at all is misspelt.
         _       (doseq [{:keys [root] :as r} roots]
                   ;; Not in :out alone: what a previous build left there is no source.
-                  (when-not (or (seq (get sources root)) (root-present? (rest entries) root))
-                    (throw (ex-info (str "web-base optimise: nothing under " root " on the classpath — a misspelt root"
-                                         " would ship its files unoptimised")
+                  (when-not (root-present? (rest entries) root)
+                    (throw (ex-info (str "web-base optimise: nothing under " root " on the classpath — a misspelt root")
                                     {:root r}))))
-        result (into (sorted-map)
-                     (for [{:keys [path root]} roots
-                           [rel ^bytes bytes] (sort-by key (get sources root))
-                           :let [^bytes final (if (str/ends-with? rel ".css")
-                                         (.getBytes (minify-css (String. bytes "UTF-8")) "UTF-8")
-                                         bytes)
-                                 fp    (assets/fingerprint final)
-                                 frel  (assets/fingerprinted-path rel fp)
-                                 file  (io/file out root frel)]]
-                       (do (write! file final)
-                           (let [gz (gzip-bytes final)]
-                             (when-not (Arrays/equals final (gunzip gz))
-                               (throw (ex-info (str "web-base optimise: the gzip of " rel " does not decode to it") {})))
-                             (when (< (alength gz) (alength final)) (write! (io/file out root (str frel ".gz")) gz)))
-                           (let [br (brotli-bytes brotli final timeout-ms)]
-                             (when (< (alength br) (alength final)) (write! (io/file out root (str frel ".br")) br)))
-                           [(str path rel) (str path frel)])))
-        ;; What this step wrote is read from :out; a logical path the check only needs to
-        ;; find among the sources it read.
+        member-bytes (fn [p]
+                       (let [{:keys [path root]} (or (first (filter #(str/starts-with? p (:path %)) roots))
+                                                     (throw (ex-info (str "web-base optimise: no root serves " p) {:member p})))]
+                         (or (get-in sources [root (subs p (count path))])
+                             (throw (ex-info (str "web-base optimise: " p " is not under " root " on the classpath") {:member p})))))
+        base    (:root assets/base-root)
+        ;; Both joined before either is written: a member refused leaves nothing behind.
+        prepared (doall (for [[kind paths] (sort-by key bundles)
+                              :let [^bytes final (joined kind paths member-bytes)]]
+                          [kind paths final]))
+        result  (into (sorted-map)
+                      (for [[kind paths ^bytes final] prepared
+                            :let [path  (assets/bundle-path kind (assets/fingerprint final))
+                                  rel   (subs path (count (:path assets/base-root)))
+                                  file  (io/file out base rel)]]
+                        (do (write! file final)
+                            (let [gz (gzip-bytes final)]
+                              (when-not (Arrays/equals final (gunzip gz))
+                                (throw (ex-info (str "web-base optimise: the gzip of " path " does not decode to it") {})))
+                              (when (< (alength gz) (alength final)) (write! (io/file out base (str rel ".gz")) gz)))
+                            (let [br (brotli-bytes brotli final timeout-ms)]
+                              (when (< (alength br) (alength final)) (write! (io/file out base (str rel ".br")) br)))
+                            [kind {:path path :integrity (assets/integrity final) :members paths}])))
         resource-of (fn [uri]
-                      (some (fn [{:keys [path root]}]
-                              (when (str/starts-with? uri path)
-                                (let [rel (subs uri (count path))
-                                      f   (io/file out root rel)]
-                                  (cond (.isFile f)                    (io/as-url f)
-                                        (contains? (get sources root) rel) (io/as-url (io/file root rel))))))
-                            roots))]
-    (assets/check-manifest! result resource-of)
+                      (when (str/starts-with? uri (:path assets/base-root))
+                        (let [f (io/file out base (subs uri (count (:path assets/base-root))))]
+                          (when (.isFile f) (io/as-url f)))))]
+    (assets/check-manifest! result resource-of bundles)
     (when manifest
       (let [^String edn (with-out-str (pprint/pprint result))]
         (write! (io/file out manifest) (.getBytes edn "UTF-8"))))

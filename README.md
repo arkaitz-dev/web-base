@@ -312,7 +312,7 @@ cookie again, which that store could never revoke anyway.
 | `:stylesheets` | `["/app.css"]`: linked by the shell after `wb.css`, a plugin's before the host's, on every page and error page drawn with the shell (since 0.11.0) |
 | `:scripts` | `["/js/app.js"]`: loaded by the shell on every page and error page it draws, after `/wb/nav.js`, each deferred under the CSP nonce, a plugin's before yours; local paths, each given once. They are the only scripts a page loads: no page has its own (since 0.31.0), because a page arrives swapped in as often as whole (since 0.25.0) |
 | `:plugins` | values contributing the keys above; see "Plugins" (since 0.11.0) |
-| `:asset-manifest` | `{"/ui/kit.css" "/ui/kit.3f9a2c1b5d7e9a01.css"}`, written by a build: each fingerprinted path is served `immutable` and linked by the shell in place of its logical one; checked at construction against the bytes served; see "Assets for production" (since 0.30.0) |
+| `:asset-manifest` | `{:css {:path "/wb/base-3f9a2c1b.css" :integrity "sha256-…" :members […]} :js {…}}`, written by a release build: the two bundles are served `immutable` and linked by the shell, each with its integrity, in place of the files they join; checked at construction against the bytes served and against what the shell links; see "Assets for production" (since 0.30.0; this shape since 0.31.0) |
 
 Every malformed or missing required value fails at construction, naming the key, and
 every refusal the base throws says `web-base:` first, so a host's log names who refused.
@@ -942,10 +942,13 @@ host behind TLS without `:proxy-hops` refuses those from browsers that send no
 ### Assets for production
 
 In development every asset is served as its file and revalidated on each load. For a
-release (since 0.30.0) a build step writes each stylesheet and script a second time —
-minified if it is a stylesheet, under a name that carries the fingerprint of its bytes,
-with a `.br` and a `.gz` beside it — and a manifest the handler serves them by. Nothing
-of it runs in development or in tests, and a host that never calls it is served as before.
+release (since 0.30.0; one bundle of each kind since 0.31.0) a build step joins every
+stylesheet a page links into one file and every script into another — a stylesheet
+minified — each named by its bytes, `/wb/base-<8 hex>.css` and `/wb/base-<8 hex>.js`,
+with a `.br` and a `.gz` beside it, and writes a manifest the handler serves them by. A
+page then asks for two files where it asked for one per stylesheet and script, which is
+what a browser on HTTP/1.1 waits on. Nothing of it runs in development or in tests, and a
+host that never calls it is served as before.
 
 In the host's `build.clj`, before the uberjar, on a clean class directory:
 
@@ -954,14 +957,20 @@ In the host's `build.clj`, before the uberjar, on a clean class directory:
          '[dev.arkaitz.web-base.optimise :as optimise])
 
 (optimise/optimise! {:roots     [assets/base-root                    ; /wb/, the base's own
-                                 {:path "/" :root "public"}]         ; your :static, and each :assets root
+                                 {:path "/ui/" :root "…"}            ; each :assets root, a plugin's too
+                                 {:path "/" :root "public"}]         ; your :static, last
                      :classpath (:classpath-roots basis)             ; directories and jars
                      :out       "target/classes"
+                     :bundles   {:css ["/wb/wb.css" "/ui/kit.css" "/app.css"]
+                                 :js  ["/wb/htmx.min.js" "/wb/nav.js" "/ui/ui.js"]}
                      :manifest  "asset-manifest.edn"})
 ```
 
-and where the host builds its config, the manifest as a value — the base never looks for
-a file:
+`:bundles` names what the shell links, in its order: `shell/linked` answers it from the
+config's stylesheets and scripts, its plugins' among them. Each member is read under the
+first root whose path it starts with, so list the roots as the handler serves them — the
+base's, the `:assets` roots, `:static` last. Where the host builds its config, the
+manifest as a value — the base never looks for a file:
 
 ```clojure
 :asset-manifest (some-> (io/resource "asset-manifest.edn") slurp edn/read-string)
@@ -969,20 +978,34 @@ a file:
 
 What follows from it:
 
-- **A fingerprinted path names its bytes**, so it is served `Cache-Control: public,
-  max-age=31536000, immutable`: a returning browser asks for nothing until a deploy
-  changes the file, which changes its name. The shell links every stylesheet and script it
-  emits at its manifest path; a logical path still answers, revalidated, for anything that
-  links it by hand.
+- **The shell links the two bundles**, each with its Subresource Integrity —
+  `<link href="/wb/base-….css" integrity="sha256-…" rel="stylesheet">` and a deferred
+  `<script integrity="sha256-…" nonce=…>` — and nothing else. A browser refuses a bundle
+  whose bytes are not the ones the page names, whatever altered them on the way.
+- **A bundle's path names its bytes**, so it is served `Cache-Control: public,
+  max-age=31536000, immutable`: a returning browser asks for nothing until a deploy changes
+  a file, which changes the bundle's name. Each member's own path still answers,
+  revalidated, for anything that links it by hand. The eight hex digits are there to be
+  unique; the integrity, the whole SHA-256, is what is checked.
 - **`.br` and `.gz` are negotiated** by `Accept-Encoding` — q-values, `*`, br on a tie —
   under every root, with `Vary: Accept-Encoding` on every answer for such a file. Pages
   are never compressed by the base: a compressed page that carries a CSRF token leaks it
   to whoever can measure its length.
-- **The manifest is checked when the handler is built**: every entry is re-hashed from
-  the bytes the base would serve, and a `.gz` must decode to them. A manifest from another
-  build refuses to start, naming the entry, and so does a `:static` with `:loader` or
-  `:paths`, whose files the base cannot read. With a manifest, a fingerprinted name it
-  does not carry is not served, so a file a previous build left behind never is.
+- **The manifest is checked when the handler is built**: each bundle's bytes are re-hashed
+  against its name and its integrity, a `.gz` must decode to them, and each must join
+  exactly what the shell would link with this config, in order. A manifest whose bundles
+  are not the files beside it, or from a build that left a stylesheet or a script out — a
+  plugin added since, say — refuses to start, naming the bundle; so does a `:static` with
+  `:loader` or `:paths`, whose files the base cannot read. A name spelt like a bundle that
+  the manifest does not carry is not served, so one a previous build left behind never
+  is. What the check cannot see is a whole build left over, manifest and bundles together,
+  whose members have changed since — which is why the build starts from a clean class
+  directory.
+- **Joining has rules of its own**: a member is a `.css` in the stylesheet bundle and a
+  `.js` in the script bundle; a stylesheet holding `@import`, `@charset` or `@namespace` is
+  refused, since a browser honours them only at the head of a sheet; scripts are kept
+  apart by a `;` on a line of its own, so one that ends without one, or inside a line
+  comment, cannot run into the next. A member refused leaves nothing written.
 - **The build needs `brotli`** on its PATH (`:brotli` names another program); a release
   without it stops there rather than ship uncompressed. Each run of it is bounded
   (`:timeout-ms`).
@@ -990,12 +1013,11 @@ What follows from it:
   whitespace, the last semicolon — and leaves strings, `url()`, escapes and the values of
   custom properties as written. Whether a sheet means the same afterwards is judged by
   WebKit and Chromium against a corpus of traps, recorded in the repository.
-- A plugin's root is a root like any other: name its `:assets` in `:roots`. A step that
-  rewrites a library's stylesheet first — a kit cut to what the host uses — writes it into
-  `:out`, which is read first.
+- A step that rewrites a library's file first — a kit cut to what the host uses — writes
+  it into `:out`, which is read first.
 
-In a native image, register the manifest and the fingerprinted files as resources, as any
-other file your `:static` serves.
+In a native image, register the manifest and the bundles as resources, as any other file
+your `:static` serves.
 
 ### A native binary
 

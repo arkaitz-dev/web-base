@@ -1,16 +1,19 @@
 (ns dev.arkaitz.web-base.optimise-test
   "The build step behind `:asset-manifest`: the minifier's exact output on its traps (its
   meaning is judged by real engines in css_checks_test), the gzip framing, the `brotli`
-  program's every way of failing, and `optimise!` over a classpath of directories and a jar
-  whose output a handler then boots and serves. Fingerprints, lengths and trailers are
-  literals from `shasum`, `gzip` and `brotli`, never from the code under test."
+  program's every way of failing, and `optimise!` joining a page's stylesheets and scripts
+  over a classpath of directories and a jar, whose bundles a handler then boots, serves and
+  links. Fingerprints, integrities, lengths and trailers are literals from `shasum`,
+  `openssl`, `gzip` and `brotli`, never from the code under test."
   (:require [clojure.edn :as edn]
             [clojure.java.io :as io]
             [clojure.java.shell :as shell]
             [clojure.string :as str]
             [clojure.test :refer [deftest is use-fixtures]]
             [dev.arkaitz.web-base :as wb]
+            [dev.arkaitz.web-base.assets :as assets]
             [dev.arkaitz.web-base.optimise :as optimise]
+            [dev.arkaitz.web-base.shell :as wshell]
             [ring.middleware.session.memory :as memory]
             [ring.mock.request :as mock])
   (:import [clojure.lang ExceptionInfo]
@@ -18,7 +21,8 @@
            [java.net URLClassLoader URL]
            [java.nio.file Files]
            [java.nio.file.attribute FileAttribute]
-           [java.util Arrays Random]
+           [java.security MessageDigest]
+           [java.util Arrays Base64 Random]
            [java.util.concurrent TimeUnit]
            [java.util.jar JarEntry JarOutputStream]
            [java.util.zip GZIPInputStream]))
@@ -185,12 +189,6 @@
     (is (= (str "web-base optimise: " slow " ran past 2000 ms and was killed") (deref run 20000 ::hung))
         "a decode past the deadline is refused as an encode is")))
 
-(deftest fingerprinted-path-puts-the-fingerprint-before-the-last-extension
-  (doseq [[path want] [["/ui/kit.css" "/ui/kit.0123456789abcdef.css"] ["/wb/htmx.min.js" "/wb/htmx.min.0123456789abcdef.js"]
-                       ["kit.css" "kit.0123456789abcdef.css"] ["/a.b/c.css" "/a.b/c.0123456789abcdef.css"]
-                       ["/a/b" nil] ["/a.b/c" nil]]]
-    (is (= want (dev.arkaitz.web-base.assets/fingerprinted-path path "0123456789abcdef")) (str "fingerprinted-path " path))))
-
 (deftest brotli-bytes-kills-a-run-past-its-deadline
   (let [dir  (temp-dir)
         pidf (io/file dir "pid")
@@ -210,6 +208,7 @@
 ;; --- optimise! ----------------------------------------------------------------------------
 
 (def ^:private root "wbopt-fixture")
+(def ^:private site "wbopt-site")
 
 (defn- put! [^File base rel ^String text]
   (let [f (io/file base rel)] (io/make-parents f) (spit f text :encoding "UTF-8") f))
@@ -223,148 +222,190 @@
   f)
 
 (def ^:private big-css (apply str (repeat 60 "/* note */\n.big-n { color : red ; margin : 0 auto ; }\n")))
-(def ^:private big-css-min (apply str (repeat 60 ".big-n{color:red;margin:0 auto}")))
 (def ^:private big-js (apply str (repeat 60 "/* c */  a : b ;}\n")))
 
 (defn- fixture
-  "A classpath of `out`, two directories and a jar, each copy of a file different so its
-  fingerprint says which entry it was read from."
+  "A classpath of two directories and a jar under two roots — `/o/` and `/` — where each
+  copy of a file differs, so a bundle's bytes say which root and which entry it was read
+  from. `a.js` ends inside a line comment and without a `;`: joined to the next script by
+  a newline alone it would call `f`, by a `;` alone the `;` would sit in the comment."
   []
   (let [base (temp-dir) out (io/file base "out") a (io/file base "dirA") b (io/file base "dirB")]
-    (put! out (str root "/x.css") ".out { color : red }\n")
-    (put! out (str root "/old.0123456789abcdef.css") ".stale{}")
-    (put! a (str root "/x.css") ".a { color : red }\n")
-    (put! a (str root "/y.css") ".ya { color : red }\n")
+    (put! a (str root "/a.css") ".a { color : red ; }\n")
+    (put! a (str root "/b.css") ".b { margin : 0 auto ; }\n")
+    (put! a (str root "/a.js") "var a = f // tail")
+    (put! a (str root "/b.js") "(function(){g()})()\n")
     (put! a (str root "/big.css") big-css)
-    (put! a (str root "/tiny.js") "x()")
-    (put! a (str root "/empty.js") "")
-    (doseq [skipped ["old.0123456789abcdef.css" "x.css.gz" "x.css.br" "x.css.map" "m.mjs" "readme.txt"]]
-      (put! a (str root "/" skipped) "skipped"))
-    (put! b (str root "/x.css") ".b { color : red }\n")
-    (put! b (str root "/y.css") ".yb { color : red }\n")
-    (put! b (str root "/w.css") ".wb { color : red }\n")
-    (put! b (str root "/big.js") big-js)
-    (let [jar (jar! (io/file base "lib.jar")
-                    [[(str root "/x.css") ".j { color : red }\n"] [(str root "/y.css") ".yj { color : red }\n"]
-                     [(str root "/w.css") ".wj { color : red }\n"] [(str root "/sub/z.js") "z()\n"]
-                     [(str root "x/leak.css") ".leak{}"]])]
+    (put! a (str root "/big.js") big-js)
+    (put! a (str root "/m.mjs") "export {}")
+    (put! a (str root "/imports.css") ".x{}\n@import url(y.css);\n")
+    (put! a (str root "/charset.css") "@charset \"utf-8\";\n.x{}\n")
+    (put! a (str root "/namespace.css") ".x{}\n@namespace svg url(http://www.w3.org/2000/svg);\n")
+    (put! a (str root "/shouts.css") ".x{}\n@IMPORT url(y.css);\n")
+    (put! a (str root "/bom-charset.css") "\uFEFF@charset \"utf-8\";\n.x{}\n")
+    (put! a (str root "/bom.css") "\uFEFF.bom { color : red ; }\n")
+    (put! a (str root "/quotes.css") ".q::after{content:\"@import\"}\n/* @charset here is a comment */\n")
+    (put! a (str site "/o/a.css") ".decoy-root{}")
+    (put! a (str site "/o/b.js") "decoy()")
+    (put! b (str root "/a.css") ".second-entry{}")
+    (let [jar (jar! (io/file base "lib.jar") [[(str root "/a.css") ".jar{}"] [(str root "/c.js") "c()\n"]])]
       {:base base :out out :a a :b b :jar jar})))
+
+(def ^:private roots [{:path "/o/" :root root} {:path "/" :root site}])
 
 (defn- listing [^File dir]
   (let [p (.toPath dir)]
     (set (for [^File f (file-seq dir) :when (.isFile f)] (str/replace (str (.relativize p (.toPath f))) File/separator "/")))))
 
-(def ^:private expected-manifest
-  {"/o/big.css"    "/o/big.377289eac963bdf3.css"
-   "/o/big.js"     "/o/big.76243360a18907e5.js"
-   "/o/empty.js"   "/o/empty.e3b0c44298fc1c14.js"
-   "/o/sub/z.js"   "/o/sub/z.2fede5b89ba14e7f.js"
-   "/o/tiny.js"    "/o/tiny.0fa2064bc54cbc2a.js"
-   "/o/w.css"      "/o/w.45ae278b54cf1178.css"
-   "/o/x.css"      "/o/x.41a5dd951daab624.css"
-   "/o/y.css"      "/o/y.d991d73a7a7e4b9b.css"})
-
 (defn- read-bytes [^File f] (Files/readAllBytes (.toPath f)))
 
-(deftest optimise-writes-each-file-once-fingerprinted--from-the-first-entry-that-holds-it
-  (let [{:keys [out a b jar]} (fixture)
-        result (optimise/optimise! {:roots [{:path "/o/" :root root}] :classpath [a b jar] :out out
-                                    :manifest "asset-manifest.edn"})]
-    (is (= expected-manifest result) "the manifest: every stylesheet and script, under the fingerprint of the bytes written")
-    (is (= (sort (keys expected-manifest)) (keys result)) "in sorted order")
-    (is (= result (edn/read-string (slurp (io/file out "asset-manifest.edn")))) "written as EDN where asked")
-    (is (= #{"asset-manifest.edn"
-             "wbopt-fixture/x.css" "wbopt-fixture/old.0123456789abcdef.css"
-             "wbopt-fixture/x.41a5dd951daab624.css" "wbopt-fixture/y.d991d73a7a7e4b9b.css" "wbopt-fixture/w.45ae278b54cf1178.css"
-             "wbopt-fixture/sub/z.2fede5b89ba14e7f.js" "wbopt-fixture/tiny.0fa2064bc54cbc2a.js" "wbopt-fixture/empty.e3b0c44298fc1c14.js"
-             "wbopt-fixture/big.377289eac963bdf3.css" "wbopt-fixture/big.377289eac963bdf3.css.gz" "wbopt-fixture/big.377289eac963bdf3.css.br"
-             "wbopt-fixture/big.76243360a18907e5.js" "wbopt-fixture/big.76243360a18907e5.js.gz" "wbopt-fixture/big.76243360a18907e5.js.br"}
-           (listing out))
-        "out holds what it held and what was written: variants only where smaller, nothing for a skipped or leaked file")
-    (let [dir (io/file out root)]
-      (is (= ".out{color:red}" (slurp (io/file dir "x.41a5dd951daab624.css"))) "x.css read from out first, minified")
-      (is (= big-css-min (slurp (io/file dir "big.377289eac963bdf3.css"))) "a stylesheet is written minified")
-      (is (= big-js (slurp (io/file dir "big.76243360a18907e5.js"))) "a script is written as it is")
-      (doseq [file ["big.377289eac963bdf3.css" "big.76243360a18907e5.js"]
-              :let [plain (read-bytes (io/file dir file))
-                    gz (read-bytes (io/file dir (str file ".gz")))
-                    br (read-bytes (io/file dir (str file ".br")))]]
-        (is (and (< (alength gz) (alength plain)) (< (alength br) (alength plain))) (str file ": each variant is smaller"))
-        (is (Arrays/equals plain ^bytes (second (run-with-stdin ["gzip" "-dc"] gz))) (str file ".gz decodes to it"))
-        (is (Arrays/equals plain ^bytes (second (run-with-stdin ["brotli" "-dc"] br))) (str file ".br decodes to it"))))
-    (let [reordered (optimise/optimise! {:roots [{:path "/o/" :root root}] :classpath [b a jar] :out (io/file (temp-dir) "out")})]
-      (is (= ["/o/x.8184e6d0adb2d57a.css" "/o/y.acd13099f63323d5.css"] [(get reordered "/o/x.css") (get reordered "/o/y.css")])
-          "control: with dirB first, x.css and y.css are dirB's — the order decides, not the names"))))
+(def ^:private bundles-dir "dev/arkaitz/web_base/public")
 
-(deftest optimise-refuses-what-the-boot-would-refuse--and-writes-no-manifest-then
+(defn- bundle-text [^File out name] (slurp (io/file out bundles-dir name) :encoding "UTF-8"))
+
+(deftest optimise-joins-the-members-in-order--a-stylesheet-minified--scripts-kept-apart--from-the-first-root-and-the-first-entry
+  (let [{:keys [out a b jar]} (fixture)
+        result (optimise/optimise! {:roots roots :classpath [a b jar] :out out :manifest "m.edn"
+                                    :bundles {:css ["/o/a.css" "/o/b.css"] :js ["/o/a.js" "/o/b.js"]}})]
+    (is (= {:css {:path "/wb/base-bda4ad8b.css" :integrity "sha256-vaSti96EhWqKDaNDiaoEFGZtaR8lUrJ1kR7yZ+zvLEQ=" :members ["/o/a.css" "/o/b.css"]}
+            :js  {:path "/wb/base-abd842db.js" :integrity "sha256-q9hC25ShrzbleJAAC4M8kmjqC8jfQpM79M1biEHEAno=" :members ["/o/a.js" "/o/b.js"]}}
+           result)
+        "the manifest: each bundle's path and integrity — shasum's and openssl's — and what it joins")
+    (is (= ".a{color:red}\n.b{margin:0 auto}" (bundle-text out "base-bda4ad8b.css"))
+        "the stylesheets, each minified, in order, a newline apart, read from dirA under /o/: neither the / root's decoy nor dirB's copy")
+    (is (= "var a = f // tail\n;\n(function(){g()})()\n" (bundle-text out "base-abd842db.js"))
+        "the scripts as written, in order, kept apart by a ; on a line of its own")
+    (is (= #{"m.edn" (str bundles-dir "/base-bda4ad8b.css") (str bundles-dir "/base-abd842db.js")} (listing out))
+        "out holds the two bundles under the base's root and the manifest — no .gz or .br, which would be larger than these")
+    (is (= result (edn/read-string (slurp (io/file out "m.edn")))) "the manifest, written as EDN where asked"))
+  (let [{:keys [out a b jar]} (fixture)]
+    (is (= ["/wb/base-d2c692bf.css" ".b{margin:0 auto}\n.a{color:red}"]
+           (let [r (optimise/optimise! {:roots roots :classpath [a b jar] :out out :bundles {:css ["/o/b.css" "/o/a.css"] :js ["/o/b.js"]}})]
+             [(get-in r [:css :path]) (bundle-text out "base-d2c692bf.css")]))
+        "control: the members' order is the bundle's"))
+  (doseq [[label opts want]
+          [["the roots the other way round, so / comes first" {:roots (reverse roots)} ".decoy-root{}"]
+           ["dirB before dirA" {:classpath :b-first} ".second-entry{}"]
+           ["a copy in :out, which comes first" {:in-out ".out{}"} ".out{}"]]
+          :let [{:keys [out a b jar]} (fixture)
+                _ (when-let [t (:in-out opts)] (put! out (str root "/a.css") t))
+                r (optimise/optimise! {:roots (:roots opts roots) :classpath (if (= :b-first (:classpath opts)) [b a jar] [a b jar])
+                                       :out out :bundles {:css ["/o/a.css"] :js ["/o/b.js"]}})]]
+    (is (= want (bundle-text out (subs (get-in r [:css :path]) 4))) (str "control, " label ": the stylesheet read is " want)))
   (let [{:keys [out a]} (fixture)]
-    (io/make-parents (io/file out root "x"))
-    (with-open [o (io/output-stream (io/file out root "tiny.0fa2064bc54cbc2a.js.gz"))] (.write o (optimise/gzip-bytes (.getBytes "other" "UTF-8"))))
-    (let [e (try (optimise/optimise! {:roots [{:path "/o/" :root root}] :classpath [a] :out out :manifest "m.edn"}) nil
-                 (catch ExceptionInfo e e))]
-      (is (= {:config-key [:asset-manifest "/o/tiny.js"]} (ex-data e)) "a stale .gz a previous build left is refused, naming the entry")
-      (is (str/ends-with? (str (ex-message e)) "its .gz decodes to other bytes") (str (ex-message e)))
-      (is (not (.exists (io/file out "m.edn"))) "and no manifest is written to ship")))
-  (let [{:keys [out a]} (fixture)]
-    (put! a (str root "/a%b.css") ".p{}")
-    (let [e (try (optimise/optimise! {:roots [{:path "/o/" :root root}] :classpath [a] :out out}) nil (catch ExceptionInfo e e))]
-      (is (= {:config-key [:asset-manifest "/o/a%b.css"]} (ex-data e)) "a percent sign in a name is refused")))
+    (optimise/optimise! {:roots roots :classpath [a] :out out :bundles {:css ["/o/big.css"] :js ["/o/big.js"]}})
+    (is (= #{(str bundles-dir "/base-377289ea.css") (str bundles-dir "/base-377289ea.css.gz") (str bundles-dir "/base-377289ea.css.br")
+             (str bundles-dir "/base-76243360.js") (str bundles-dir "/base-76243360.js.gz") (str bundles-dir "/base-76243360.js.br")}
+           (listing out))
+        "big bundles get a .gz and a .br; nothing else is written")
+    (doseq [file ["base-377289ea.css" "base-76243360.js"]
+            :let [dir (io/file out bundles-dir)
+                  plain (read-bytes (io/file dir file))
+                  gz (read-bytes (io/file dir (str file ".gz")))
+                  br (read-bytes (io/file dir (str file ".br")))]]
+      (is (and (< (alength gz) (alength plain)) (< (alength br) (alength plain))) (str file ": each variant is smaller"))
+      (is (Arrays/equals plain ^bytes (second (run-with-stdin ["gzip" "-dc"] gz))) (str file ".gz decodes to it"))
+      (is (Arrays/equals plain ^bytes (second (run-with-stdin ["brotli" "-dc"] br))) (str file ".br decodes to it")))))
+
+(defn- failure [f]
+  (try (f) ::returned (catch ExceptionInfo e [(ex-message e) (ex-data e)])))
+
+(deftest optimise-refuses-what-it-cannot-join--naming-why--and-writes-nothing-then
+  (let [run (fn [bundles & [classpath-of]]
+              (let [{:keys [out a b jar] :as f} (fixture)
+                    r (failure #(optimise/optimise! {:roots roots :classpath ((or classpath-of (fn [f] [(:a f) (:b f) (:jar f)])) f)
+                                                     :out out :manifest "m.edn" :bundles bundles}))]
+                [r (listing out)]))
+        good {:css ["/o/a.css"] :js ["/o/b.js"]}]
+    (is (= #{"m.edn" (str bundles-dir "/base-018915ff.css") (str bundles-dir "/base-3b9dd9f6.js")} (second (run good)))
+        "control: the same call with good bundles writes the two bundles and the manifest")
+    (doseq [[label bundles message data]
+            [["no bundles" nil "web-base optimise: :bundles is {:css [...] :js [...]}, the paths each bundle joins in order — nil" {:bundles nil}]
+             ["one kind" {:css ["/o/a.css"]} "web-base optimise: :bundles is {:css [...] :js [...]}, the paths each bundle joins in order — {:css [\"/o/a.css\"]}" {:bundles {:css ["/o/a.css"]}}]
+             ["a kind more" (assoc good :img ["/o/x.png"]) (str "web-base optimise: :bundles is {:css [...] :js [...]}, the paths each bundle joins in order — " (pr-str (assoc good :img ["/o/x.png"]))) {:bundles (assoc good :img ["/o/x.png"])}]
+             ["none to join" (assoc good :css []) "web-base optimise: :bundles :css is a vector of local paths, each once — []" {:bundles (assoc good :css [])}]
+             ["a list" (assoc good :js '("/o/b.js")) "web-base optimise: :bundles :js is a vector of local paths, each once — (\"/o/b.js\")" {:bundles (assoc good :js '("/o/b.js"))}]
+             ["one twice" (assoc good :css ["/o/a.css" "/o/a.css"]) "web-base optimise: :bundles :css is a vector of local paths, each once — [\"/o/a.css\" \"/o/a.css\"]" {:bundles (assoc good :css ["/o/a.css" "/o/a.css"])}]
+             ["a relative path" (assoc good :css ["o/a.css"]) "web-base optimise: :bundles :css is a vector of local paths, each once — [\"o/a.css\"]" {:bundles (assoc good :css ["o/a.css"])}]
+             ["another origin's" (assoc good :js ["//cdn.example/x.js"]) "web-base optimise: :bundles :js is a vector of local paths, each once — [\"//cdn.example/x.js\"]" {:bundles (assoc good :js ["//cdn.example/x.js"])}]
+             ["a member no file is" (assoc good :css ["/o/missing.css"]) (str "web-base optimise: /o/missing.css is not under " root " on the classpath") {:member "/o/missing.css"}]
+             ["a script missing, after a stylesheet that is there" (assoc good :js ["/o/missing.js"]) (str "web-base optimise: /o/missing.js is not under " root " on the classpath") {:member "/o/missing.js"}]
+             ["a script among the stylesheets" (assoc good :css ["/o/a.css" "/o/b.js"]) "web-base optimise: /o/b.js is in the css bundle, which joins .css files" {:member "/o/b.js"}]
+             ["a module" (assoc good :js ["/o/m.mjs"]) "web-base optimise: /o/m.mjs is in the js bundle, which joins .js files" {:member "/o/m.mjs"}]
+             ["a stylesheet that imports" (assoc good :css ["/o/a.css" "/o/imports.css"])
+              "web-base optimise: /o/imports.css holds @import, which a browser honours only at the head of a stylesheet — inside the bundle it would be dropped" {:member "/o/imports.css"}]
+             ["a stylesheet that declares its charset" (assoc good :css ["/o/charset.css"])
+              "web-base optimise: /o/charset.css holds @charset, which a browser honours only at the head of a stylesheet — inside the bundle it would be dropped" {:member "/o/charset.css"}]
+             ["a stylesheet that declares a namespace" (assoc good :css ["/o/namespace.css"])
+              "web-base optimise: /o/namespace.css holds @namespace, which a browser honours only at the head of a stylesheet — inside the bundle it would be dropped" {:member "/o/namespace.css"}]
+             ["a charset behind a byte-order mark" (assoc good :css ["/o/bom-charset.css"])
+              "web-base optimise: /o/bom-charset.css holds @charset, which a browser honours only at the head of a stylesheet — inside the bundle it would be dropped" {:member "/o/bom-charset.css"}]
+             ["one that imports in capitals" (assoc good :css ["/o/shouts.css"])
+              "web-base optimise: /o/shouts.css holds @IMPORT, which a browser honours only at the head of a stylesheet — inside the bundle it would be dropped" {:member "/o/shouts.css"}]]
+            :let [[r written] (run bundles)]]
+      (is (= [message data] r) (str label ": refused, naming why"))
+      (is (= #{} written) (str label ": and nothing written — not a manifest, not a bundle")))
+    (let [{:keys [out a]} (fixture)]
+      (optimise/optimise! {:roots roots :classpath [a] :out out :bundles {:css ["/o/a.css" "/o/bom.css"] :js ["/o/b.js"]}})
+      (is (= ".a{color:red}\n.bom{color:red}" (bundle-text out "base-b4995145.css"))
+          "a member's byte-order mark is dropped, so it cannot become part of the selector after it"))
+    (is (= ::returned (first (run (assoc good :css ["/o/quotes.css"]))))
+        "an @import in a string, or an @charset in a comment, is no rule: joined")
+    (doseq [m ["/abs/m.edn" "../m.edn" "a/../../m.edn" "" "a/./m.edn"]]
+      (is (= [(str "web-base optimise: :manifest is a path under :out — " (pr-str m)) {:manifest m}]
+             (failure #(optimise/optimise! {:roots roots :classpath [(:a (fixture))] :out (io/file (temp-dir) "out") :manifest m :bundles good})))
+          (str (pr-str m) ": a manifest path that is not under :out is refused")))
+    (is (= ["web-base optimise: no root serves /x/a.css" {:member "/x/a.css"}]
+           (failure #(optimise/optimise! {:roots [{:path "/o/" :root root}] :classpath [(:a (fixture))] :out (io/file (temp-dir) "out")
+                                          :bundles (assoc good :css ["/x/a.css"])})))
+        "a member under no root's path: refused, naming it"))
   (doseq [[r why] [[{:path "o/" :root root} ":path starts and ends with /"]
                    [{:path "/o" :root root} ":path starts and ends with /"]
+                   [{:path "/o\\x/" :root root} ":path starts and ends with /"]
                    [{:path "/o/" :root (str root "/")} ":root is a classpath prefix with no / at its ends"]
                    [{:path "/o/" :root (str "../" root)} ":root is a classpath prefix with no / at its ends"]]
           :let [{:keys [out a]} (fixture)
-                e (try (optimise/optimise! {:roots [r] :classpath [a] :out out}) nil (catch ExceptionInfo e e))]]
-    (is (and (= {:root r} (ex-data e)) (str/includes? (str (ex-message e)) why)) (str (pr-str r) ": refused before anything is read"))
-    (is (= #{(str root "/x.css") (str root "/old.0123456789abcdef.css")} (listing out)) (str (pr-str r) ": and nothing written")))
+                [m data] (failure #(optimise/optimise! {:roots [r] :classpath [a] :out out :bundles {:css ["/o/a.css"] :js ["/o/b.js"]}}))]]
+    (is (and (= {:root r} data) (str/includes? (str m) why)) (str (pr-str r) ": refused before anything is read"))
+    (is (= #{} (listing out)) (str (pr-str r) ": and nothing written")))
   (let [{:keys [out a b jar]} (fixture)
-        e (try (optimise/optimise! {:roots [{:path "/o/" :root root} {:path "/m/" :root "wbopt-misspelt"}] :classpath [a b jar] :out out})
-               nil (catch ExceptionInfo e e))]
-    (is (= {:root {:path "/m/" :root "wbopt-misspelt"}} (ex-data e)) "a root with no stylesheet or script anywhere is refused, as a misspelling")
-    (is (str/starts-with? (str (ex-message e)) "web-base optimise: nothing under wbopt-misspelt on the classpath") (str (ex-message e))))
-  (let [{:keys [out a]} (fixture)]
-    (put! a "wbopt-images/logo.svg" "<svg/>")
-    (is (= {} (optimise/optimise! {:roots [{:path "/img/" :root "wbopt-images"}] :classpath [a] :out out}))
-        "a root holding no stylesheet or script — images alone — is no misspelling: nothing to optimise, nothing refused"))
-  (let [base (temp-dir) out (io/file base "out")
-        jar  (jar! (io/file base "img.jar") [["wbopt-images/logo.svg" "<svg/>"] ["wbopt-imagesx/a.css" ".a{}"]])]
-    (is (= {} (optimise/optimise! {:roots [{:path "/img/" :root "wbopt-images"}] :classpath [jar] :out out}))
-        "nor is one a jar holds images under")
-    (is (= {:root {:path "/i/" :root "wbopt-image"}}
-           (ex-data (try (optimise/optimise! {:roots [{:path "/i/" :root "wbopt-image"}] :classpath [jar] :out out}) nil (catch ExceptionInfo e e))))
-        "a root that is only the start of a jar's directory name is not there"))
+        [m data] (failure #(optimise/optimise! {:roots (conj roots {:path "/m/" :root "wbopt-misspelt"}) :classpath [a b jar] :out out
+                                                :bundles {:css ["/o/a.css"] :js ["/o/b.js"]}}))]
+    (is (= {:root {:path "/m/" :root "wbopt-misspelt"}} data) "a root with nothing anywhere is refused, as a misspelling")
+    (is (str/starts-with? (str m) "web-base optimise: nothing under wbopt-misspelt on the classpath") (str m)))
   (let [base (temp-dir) out (io/file base "out") dir (io/file base "d")]
-    (put! dir "wbopt-file" "a file, not a directory")
-    (put! out "wbopt-gone/x.0123456789abcdef.css" ".left{}")
-    (doseq [r ["wbopt-file" "wbopt-gone"]]
-      (is (= {:root {:path "/r/" :root r}}
-             (ex-data (try (optimise/optimise! {:roots [{:path "/r/" :root r}] :classpath [dir] :out out}) nil (catch ExceptionInfo e e))))
-          (str r ": a file by the root's name, or a previous build's leftovers in :out alone, is no root"))))
+    (put! dir (str root "/a.css") ".a{}")
+    (put! dir (str root "/a.js") "a()")
+    (put! out "wbopt-gone/x.css" ".left{}")
+    (is (= {:root {:path "/g/" :root "wbopt-gone"}}
+           (second (failure #(optimise/optimise! {:roots [{:path "/o/" :root root} {:path "/g/" :root "wbopt-gone"}] :classpath [dir] :out out
+                                                  :bundles {:css ["/o/a.css"] :js ["/o/a.js"]}}))))
+        "a root that only a previous build's leftovers in :out hold is no root: refused as a misspelling"))
   (let [base (temp-dir) out (io/file base "out") bad (io/file base "bad.jar")]
     (spit bad "not a jar")
-    (is (str/starts-with? (str (refusal #(optimise/optimise! {:roots [{:path "/o/" :root root}] :classpath [bad] :out out})))
+    (is (str/starts-with? (str (refusal #(optimise/optimise! {:roots [{:path "/o/" :root root}] :classpath [bad] :out out
+                                                              :bundles {:css ["/o/a.css"] :js ["/o/b.js"]}})))
                           (str "web-base optimise: cannot read " bad))
-        "a jar that is none is refused, naming it"))
-  (let [{:keys [out a]} (fixture)
-        e (try (optimise/optimise! {:roots [{:path "/o\\x/" :root root}] :classpath [a] :out out}) nil (catch ExceptionInfo e e))]
-    (is (= {:root {:path "/o\\x/" :root root}} (ex-data e)) "a backslash in :path is refused")))
+        "a jar that is none is refused, naming it")))
 
 (deftest optimise-refuses-a-name-that-would-leave-its-root--and-a-cycle-of-links
-  (let [base (temp-dir) out (io/file base "out") outside (io/file base "escaped.css")]
-    (io/make-parents (io/file out root "x"))
-    (let [jar (jar! (io/file base "evil.jar") [[(str root "/ok.css") ".a{}"] [(str root "/../../escaped.css") ".e{}"]])
-          e   (try (optimise/optimise! {:roots [{:path "/o/" :root root}] :classpath [jar] :out out}) nil (catch ExceptionInfo e e))]
+  (let [base (temp-dir) out (io/file base "out") bundles {:css ["/o/ok.css"] :js ["/o/ok.js"]}]
+    (let [jar (jar! (io/file base "evil.jar") [[(str root "/ok.css") ".a{}"] [(str root "/ok.js") "a()"] [(str root "/../../escaped.css") ".e{}"]])
+          e   (try (optimise/optimise! {:roots [{:path "/o/" :root root}] :classpath [jar] :out out :bundles bundles}) nil (catch ExceptionInfo e e))]
       (is (= (str root "/../../escaped.css") (last (str/split (str (:entry (ex-data e))) #"!"))) (str "a jar entry climbing out of its root is refused: " (ex-message e)))
       (is (= #{} (set (filter #(str/starts-with? % "escaped") (.list base)))) "and nothing was written outside :out")
       (is (= #{} (listing out)) "nor inside it"))
     (doseq [bad [(str root "/./x.css") (str root "//x.css") (str root "/a\\b.css")]
-            :let [jar (jar! (io/file base (str "bad" (hash bad) ".jar")) [[(str root "/ok.css") ".a{}"] [bad ".e{}"]])
-                  e   (try (optimise/optimise! {:roots [{:path "/o/" :root root}] :classpath [jar] :out out}) nil (catch ExceptionInfo e e))]]
+            :let [jar (jar! (io/file base (str "bad" (hash bad) ".jar")) [[(str root "/ok.css") ".a{}"] [(str root "/ok.js") "a()"] [bad ".e{}"]])
+                  e   (try (optimise/optimise! {:roots [{:path "/o/" :root root}] :classpath [jar] :out out :bundles bundles}) nil (catch ExceptionInfo e e))]]
       (is (= bad (last (str/split (str (:entry (ex-data e))) #"!"))) (str (pr-str bad) " is no path under its root: refused"))))
   (let [base (temp-dir) dir (io/file base "d") out (io/file base "out")]
     (put! dir (str root "/a.css") ".a{}")
+    (put! dir (str root "/a.js") "a()")
     (Files/createSymbolicLink (.toPath (io/file dir root "loop")) (.toPath (io/file dir root)) (make-array FileAttribute 0))
-    (let [run (future (try (optimise/optimise! {:roots [{:path "/o/" :root root}] :classpath [dir] :out out}) ::returned
+    (let [run (future (try (optimise/optimise! {:roots [{:path "/o/" :root root}] :classpath [dir] :out out
+                                                :bundles {:css ["/o/a.css"] :js ["/o/a.js"]}})
+                           ::returned
                            (catch ExceptionInfo e (ex-message e))))
           m   (deref run 30000 ::hung)]
       (is (not= ::hung m) "a cycle of links is not walked forever")
@@ -377,7 +418,8 @@
     (.setExecutable locked false false)
     (is (not (Files/isReadable (.toPath locked))) "witness: the directory is unreadable to this user — as root it never is, and this test says nothing")
     (try
-      (let [m (refusal #(optimise/optimise! {:roots [{:path "/o/" :root root}] :classpath [dir] :out out}))]
+      (let [m (refusal #(optimise/optimise! {:roots [{:path "/o/" :root root}] :classpath [dir] :out out
+                                             :bundles {:css ["/o/a.css"] :js ["/o/a.js"]}}))]
         (is (str/starts-with? (str m) (str "web-base optimise: cannot read " locked)) (str "an unreadable root is refused, naming it: " m)))
       (finally (.setReadable locked true false) (.setExecutable locked true false)))))
 
@@ -387,38 +429,65 @@
         log  (io/file dir "argv.log")
         real (str/trim (:out (shell/sh "sh" "-c" "command -v brotli")))
         wrap (script dir "my-brotli" (str "echo \"$@\" >> " log "\nexec " real " \"$@\""))]
-    (optimise/optimise! {:roots [{:path "/o/" :root root}] :classpath [a] :out out :brotli wrap})
-    (is (= 10 (count (str/split-lines (slurp log)))) "the :brotli program ran: an encode and a decode for each of a's five files"))
+    (optimise/optimise! {:roots roots :classpath [a] :out out :brotli wrap :bundles {:css ["/o/a.css"] :js ["/o/b.js"]}})
+    (is (= 4 (count (str/split-lines (slurp log)))) "the :brotli program ran: an encode and a decode for each of the two bundles"))
   (let [{:keys [out a]} (fixture)
         dir  (temp-dir)
         slow (script dir "slow-brotli" "exec sleep 30")
-        run  (future (refusal #(optimise/optimise! {:roots [{:path "/o/" :root root}] :classpath [a] :out out
+        run  (future (refusal #(optimise/optimise! {:roots roots :classpath [a] :out out :bundles {:css ["/o/a.css"] :js ["/o/b.js"]}
                                                     :brotli slow :timeout-ms 2000})))]
     (is (= (str "web-base optimise: " slow " ran past 2000 ms and was killed") (deref run 20000 ::hung))
         "its :timeout-ms bounds each run")))
 
-(deftest optimise-writes-what-a-handler-then-boots-and-serves-immutable
-  (let [{:keys [out a b jar]} (fixture)
-        result (optimise/optimise! {:roots [{:path "/o/" :root root}] :classpath [a b jar] :out out})
-        config {:routes [["/" {:get (fn [_] {:status 200 :body "home"})}]]
-                :session {:store (memory/memory-store)} :csrf false
-                :assets [{:path "/o/" :root root}] :asset-manifest result}
-        thread (Thread/currentThread)
-        before (.getContextClassLoader thread)]
-    (is (nil? (io/resource (str root "/big.css"))) "witness: the test's classpath holds no fixture, so what boots below read out/")
-    (is (= [:asset-manifest "/o/big.css"] (:config-key (ex-data (try (wb/handler config) nil (catch ExceptionInfo e e)))))
+(defn- sri
+  "The test's own Subresource Integrity of `b`: what a browser computes over the body it
+  received."
+  [^bytes b]
+  (str "sha256-" (.encodeToString (Base64/getEncoder) (.digest (MessageDigest/getInstance "SHA-256") b))))
+
+(deftest what-optimise-writes-boots-a-handler-that-serves-it-immutable-and-links-it-with-the-integrity-of-what-it-serves
+  (let [{:keys [out a]} (fixture)
+        sheets  ["/o/a.css"]
+        scripts ["/o/a.js"]
+        result  (optimise/optimise! {:roots [assets/base-root {:path "/o/" :root root}] :classpath [(io/file "resources") a] :out out
+                                     :bundles (wshell/linked sheets scripts)})
+        config  {:routes [["/" {:wb/layouts [wshell/page] :get (fn [_] {:status 200 :body [:p "home"]})}]]
+                 :session {:store (memory/memory-store)} :csrf false
+                 :assets [{:path "/o/" :root root}] :stylesheets sheets :scripts scripts :asset-manifest result}
+        thread  (Thread/currentThread)
+        before  (.getContextClassLoader thread)]
+    (is (nil? (io/resource (str bundles-dir "/" (subs (get-in result [:css :path]) 4)))) "witness: the test's classpath holds no bundle of this build")
+    (is (= [[:asset-manifest :css] true]
+           (let [e (try (wb/handler config) nil (catch ExceptionInfo e e))]
+             [(:config-key (ex-data e)) (str/ends-with? (str (ex-message e)) "no file the base serves is there")]))
         "control: without out/ on the classpath the manifest is refused")
-    (.setContextClassLoader thread (URLClassLoader. (into-array URL (map #(.toURL (.toURI ^File %)) [out a b jar])) before))
+    (.setContextClassLoader thread (URLClassLoader. (into-array URL (map #(.toURL (.toURI ^File %)) [out a])) before))
     (try
-      (is (some? (io/resource (str root "/big.377289eac963bdf3.css"))) "witness: out/ is now on the classpath")
-      (let [app (wb/handler config)
-            r   (app (mock/request :get "/o/big.377289eac963bdf3.css"))
-            br  (app (mock/header (mock/request :get "/o/big.377289eac963bdf3.css") "Accept-Encoding" "br"))]
-        (is (= [200 "public, max-age=31536000, immutable" big-css-min]
-               [(:status r) (get-in r [:headers "Cache-Control"]) (slurp (:body r))])
-            "the handler boots on what optimise! wrote and serves it immutable")
-        (is (= ["br" true] [(get-in br [:headers "Content-Encoding"])
-                            (Arrays/equals (.getBytes ^String big-css-min "UTF-8")
-                                           ^bytes (second (run-with-stdin ["brotli" "-dc"] (.readAllBytes (io/input-stream (:body br))))))])
-            "and its .br, which decodes to the same bytes"))
+      (is (some? (io/resource (str bundles-dir "/" (subs (get-in result [:css :path]) 4)))) "witness: out/ is now on the classpath")
+      (let [app  (wb/handler config)
+            get* (fn [path & [ae]] (app (cond-> (mock/request :get path) ae (mock/header "Accept-Encoding" ae))))
+            page (str (:body (get* "/")))]
+        (doseq [k [:css :js]
+                :let [{:keys [path integrity]} (get result k)
+                      r (get* path)
+                      body (.readAllBytes (io/input-stream (:body r)))
+                      file (read-bytes (io/file out bundles-dir (subs path 4)))]]
+          (is (= [200 "public, max-age=31536000, immutable"] [(:status r) (get-in r [:headers "Cache-Control"])]) (str path ": served immutable"))
+          (is (Arrays/equals ^bytes file ^bytes body) (str path ": the bytes optimise! wrote"))
+          (is (= integrity (sri body)) (str path ": its integrity in the manifest is that of the bytes served, by the test's own digest"))
+          (is (str/includes? page (str "integrity=\"" (sri body) "\"")) (str path ": and the page links it with that integrity")))
+        (let [css (String. ^bytes (read-bytes (io/file out bundles-dir (subs (get-in result [:css :path]) 4))) "UTF-8")
+              js  (String. ^bytes (read-bytes (io/file out bundles-dir (subs (get-in result [:js :path]) 4))) "UTF-8")]
+          (is (and (str/includes? css ".wb-main") (str/ends-with? css "\n.a{color:red}"))
+              "witness: the stylesheet bundle is the base's sheet, then the host's, minified")
+          (is (and (str/includes? js "htmx") (str/includes? js "\n;\nvar a = f // tail")) "witness: the script bundle holds htmx, nav.js, then the host's"))
+        (let [br (get* (get-in result [:js :path]) "br")]
+          (is (= ["br" true] [(get-in br [:headers "Content-Encoding"])
+                              (Arrays/equals ^bytes (read-bytes (io/file out bundles-dir (subs (get-in result [:js :path]) 4)))
+                                             ^bytes (second (run-with-stdin ["brotli" "-dc"] (.readAllBytes (io/input-stream (:body br))))))])
+              "and its .br decodes to the same bytes"))
+        (is (= [[:asset-manifest :css] true]
+               (let [e (try (wb/handler (update config :stylesheets conj "/o/b.css")) nil (catch ExceptionInfo e e))]
+                 [(:config-key (ex-data e)) (str/includes? (str (ex-message e)) "a build that does not match this config")]))
+            "control: the same manifest under a config that links one stylesheet more is refused"))
       (finally (.setContextClassLoader thread before)))))

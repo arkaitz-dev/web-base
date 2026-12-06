@@ -26,8 +26,9 @@
   are a deferred `<script>` each, under the request's nonce, after htmx and nav.js, on
   every page: a page arrives as often swapped in as loaded whole, and a swap never runs
   a `<head>`, so no page has scripts of its own (since 0.31.0). A `<script>` the host
-  writes into `:head` itself needs its own `nonce`. Every stylesheet and script the shell links is linked
-  at its fingerprinted path when the config's `:asset-manifest` names one (since 0.30.0).
+  writes into `:head` itself needs its own `nonce`. With the config's `:asset-manifest`
+  (since 0.31.0) the shell links two files in their place — every stylesheet joined in one,
+  every script in another, each with its `integrity` — as a release build wrote them.
 
   The token goes on `<body>` only when the page uses it: when the rendered body
   carries an htmx attribute (`hx-…` or `data-hx-…`), or when its content already
@@ -74,11 +75,13 @@
   (or (get header-classes width)
       (throw (ex-info "web-base: :header-width is one of :full, :aligned or :measure" {:slot :header-width :value width}))))
 
-(defn- served-as
-  "`path` as the page links it: its fingerprinted path when the config's
-  `:asset-manifest` has one, itself otherwise."
-  [request path]
-  (get (:wb/asset-paths request) path path))
+(defn linked
+  "What a page links, in order, given the config's stylesheets and scripts (its plugins'
+  among them): `{:css [...] :js [...]}` — the base's stylesheet before them all, htmx and
+  nav.js before every script, each once. A release build joins exactly these."
+  [stylesheets scripts]
+  {:css (vec (distinct (cons css-path stylesheets)))
+   :js  (vec (distinct (concat [htmx-path nav-path] scripts)))})
 
 (defn page
   [{:keys [lang title head header header-width nav aside content footer request] who :identity}]
@@ -98,10 +101,12 @@
       [:meta {:charset "utf-8"}]
       [:meta {:name "viewport" :content "width=device-width, initial-scale=1"}]
       (when title [:title title])
-      [:link {:rel "stylesheet" :href (served-as request css-path)}]
-      (for [href (:wb/stylesheets request)] [:link {:rel "stylesheet" :href (served-as request href)}])
-      (for [src (distinct (concat [htmx-path nav-path] (:wb/site-scripts request)))]
-        [:script (cond-> {:src (served-as request src) :defer true} nonce (assoc :nonce nonce))])
+      (if-let [{:keys [css js]} (:wb/bundles request)]
+        (list [:link {:rel "stylesheet" :href (:path css) :integrity (:integrity css)}]
+              [:script (cond-> {:src (:path js) :integrity (:integrity js) :defer true} nonce (assoc :nonce nonce))])
+        (let [{:keys [css js]} (linked (:wb/stylesheets request) (:wb/site-scripts request))]
+          (list (for [href css] [:link {:rel "stylesheet" :href href}])
+                (for [src js] [:script (cond-> {:src src :defer true} nonce (assoc :nonce nonce))]))))
       head]
      [:body (cond-> {} token (assoc (keyword "hx-headers:inherited") (csrf-headers token)))
       (h/raw body)]]))

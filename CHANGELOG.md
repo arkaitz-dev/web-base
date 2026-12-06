@@ -7,6 +7,22 @@ the behaviour. Every release is on Clojars as `dev.arkaitz/web-base` and tagged 
 
 ## 0.31.0 — unreleased
 
+- **Breaking: a release serves one stylesheet and one script**, each with its Subresource
+  Integrity. `optimise!` takes `:bundles {:css [...] :js [...]}` — what the shell links, in
+  its order; `shell/linked` answers it from the config — and joins each kind into
+  `/wb/base-<8 hex>.css` or `.js` (a stylesheet minified, scripts kept apart by a `;` on a
+  line of its own), with `.gz` and `.br`. `:asset-manifest` is now `{:css {:path :integrity
+  :members} :js {…}}`; the shell links the two bundles with `integrity`, the script deferred
+  under the nonce, in place of the files they join; they are served `immutable`, and any
+  other bundle-shaped name is not. The boot refuses a manifest whose bytes are not its
+  name's or its integrity's, whose `.gz` lies, or whose members are not what this config
+  links — a plugin added since the build, say. A member of the wrong extension, or a
+  stylesheet holding `@import`, `@charset` or `@namespace`, which a browser honours only at
+  the head of a sheet, is refused by the build, and a member refused leaves nothing written.
+  **A host passes `:bundles` to `optimise!`** and rebuilds; a 0.30.0 manifest refuses to
+  boot. Gone with the old shape: `assets/logical-path`, `fingerprinted-path` and
+  `fingerprint-length`; `assets/fingerprint` is now eight hex digits, beside
+  `assets/integrity`, `bundle-path` and `bundle-path?`.
 - **Breaking: a page has no scripts of its own.** The route's `:wb/scripts` and the shell's
   `:scripts` slot are gone, and with them the `HX-Redirect` a whole-page htmx GET of such a
   page was answered with (since 0.24.0). htmx swaps a page in as often as it loads one, and a

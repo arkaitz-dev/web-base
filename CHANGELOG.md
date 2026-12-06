@@ -5,7 +5,7 @@ changes what a working host sees. A **minor** adds, and may break: when it does,
 opens with **Breaking**, says what a host must change, and the README says "since" beside
 the behaviour. Every release is on Clojars as `dev.arkaitz/web-base` and tagged `vX.Y.Z`.
 
-## 0.31.0 — unreleased
+## 0.31.0 — 2026-12-06
 
 - **Breaking: a release serves one stylesheet and one script**, each with its Subresource
   Integrity. `optimise!` takes `:bundles {:css [...] :js [...]}` — what the shell links, in

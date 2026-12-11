@@ -5,6 +5,19 @@ changes what a working host sees. A **minor** adds, and may break: when it does,
 opens with **Breaking**, says what a host must change, and the README says "since" beside
 the behaviour. Every release is on Clojars as `dev.arkaitz/web-base` and tagged `vX.Y.Z`.
 
+## 0.31.1 — 2026-12-11
+
+- **Fixed: a path with a malformed escape after a `;` threw at the adapter.** Jetty refuses
+  an escape not followed by two hex digits in a path segment (`/me%zz`) with a 400 of its
+  own, but forwards one after a `;` (`/me;x=%zz`, `/nope;%zz`) under every URI compliance
+  (measured on Jetty 12.1.8). reitit's decoding then threw outside the error boundary — in
+  the assets, in a route parameter's match for the access line, in the body limit's
+  lookup of a multipart route — and the visitor got Jetty's raw 500 naming
+  `IllegalArgumentException`. The handler now answers any path it cannot decode with a
+  400, before the body limit and the session: the base's own page, never the
+  `:error-layout`, or a `:sessionless` prefix's `:render-error`, as its 413 is; with the
+  base's headers and request id. A marked route's secret still logs behind its prefix.
+
 ## 0.31.0 — 2026-12-06
 
 - **Breaking: a release serves one stylesheet and one script**, each with its Subresource

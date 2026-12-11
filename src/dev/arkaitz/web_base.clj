@@ -346,7 +346,11 @@
                       (sort-by count >))]
     (fn [request]
       (let [uri   (:uri request)
-            match (r/match-by-path router uri)]
+            ;; A parameter segment is decoded by the match itself, and this runs before
+            ;; any guard: a path it cannot decode matches nothing, so a marked route's
+            ;; secret still logs behind its prefix and the request reaches the 400.
+            match (try (r/match-by-path router uri)
+                       (catch IllegalArgumentException _ nil))]
         (cond
           (= :template (get-in match [:data :wb/log-path])) (:template match)
           match                                             uri
@@ -646,6 +650,20 @@
               (when (seq rel) (io/resource (str root "/" rel))))))
         roots))
 
+(defn- refusing-undecodable
+  "`handler`, answering 400 through `render` for a path the router and the resource
+  handlers could not decode: an escape not followed by two hex digits. Jetty
+  refuses most of them before any handler runs, but not one after a `;`, so without this
+  `/me;x=%zz` threw at the adapter (measured 2026-12-08, Jetty 12.1.8, every URI
+  compliance). Decoded with the function that would have thrown, so the two cannot
+  disagree."
+  [handler render]
+  (fn [request]
+    (if (try (impl/url-decode (:uri request)) true
+             (catch IllegalArgumentException _ false))
+      (handler request)
+      (render {:status 400} request))))
+
 (defn- with-assets
   "Assets first — the base's `/wb/` before any other, so nothing can shadow the base's
   own, then each `:assets` root a plugin or the host named, then the host's sessionless
@@ -909,7 +927,10 @@
     (check-static-readable! asset-manifest static)
     (assets/check-manifest! asset-manifest (partial resource-of (asset-roots assets static)) (shell/linked stylesheets scripts))
     (let [body-limit    (or max-body-bytes security/default-max-body-bytes)
-          multipart-for (multipart-spec router body-limit)]
+          multipart-for (multipart-spec router body-limit)
+          ;; What answers before any route: a sessionless path's own renderer, else the
+          ;; base's bare page.
+          early-error   (sessionless-renderer sessionless bare-error)]
     ;; The router rides on the handler's metadata, where `reitit.ring/get-router` and
     ;; `path-for` look: every wrapper below is a new function, which would lose it.
     (-> (ring/ring-handler router (error/default-handler render-error))
@@ -938,7 +959,12 @@
         ;; on with an empty body to `wrap-declared-over`.
         (security/wrap-body-limit #(or (:max-body-bytes (multipart-for %)) body-limit)
                                   (comp some? (sessionless-finder (or sessionless {})) :uri)
-                                  (sessionless-renderer sessionless bare-error))
+                                  early-error)
+        ;; Outside everything that matches or decodes the path — the body limit asks the
+        ;; router for a multipart route — and inside the proxy, the headers and the request
+        ;; id, whose logged path tolerates what this refuses. A sessionless path answers in
+        ;; its own format, with the client's address, as its 413 does.
+        (refusing-undecodable early-error)
         (cond-> (:proxy-hops security) (security/wrap-proxy (:proxy-hops security)))
         (security/wrap-headers security)
         (log/wrap-request-id (logged-path router))

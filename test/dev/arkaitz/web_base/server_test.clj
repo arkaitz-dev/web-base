@@ -608,3 +608,71 @@
     (is (= [[500 500]] @seen) "and the host's configurator, run after, sees both set")
     (is (nil? (.getConnectionFactory proxy org.eclipse.jetty.server.HttpConnectionFactory))
         "a connector with no HTTP factory is passed over, not an error")))
+
+(defn- raw-exchange
+  "One request written by hand on a connection of its own, read to its end: the status
+  line, the headers by lower-cased name, and the body. Hand-written, so a path reaches
+  Jetty exactly as spelt, malformed escapes included. A GET with no body unless `method`
+  and `extra` header lines say otherwise."
+  [port path & {:keys [method extra] :or {method "GET" extra ""}}]
+  (with-open [s (doto (java.net.Socket.) (.connect (java.net.InetSocketAddress. "127.0.0.1" (int port)) 5000)
+                      (.setSoTimeout 10000))]
+    (let [out (.getOutputStream s)]
+      (.write out (.getBytes (str method " " path " HTTP/1.1\r\nHost: localhost\r\nAccept: text/plain\r\nConnection: close\r\n" extra "\r\n")
+                             "ISO-8859-1"))
+      (.flush out)
+      (let [[head body] (str/split (slurp (.getInputStream s) :encoding "UTF-8") #"\r\n\r\n" 2)
+            [status-line & lines] (str/split-lines head)]
+        {:status-line status-line
+         :headers     (into {} (map (fn [l] (let [[k v] (str/split l #":\s*" 2)] [(str/lower-case k) v]))) lines)
+         :body        body}))))
+
+(deftest a-path-with-a-malformed-percent-escape-is-a-400-never-a-raw-exception--the-bases-own-where-jetty-lets-it-through
+  ;; reitit's url-decode throws on an escape not followed by two hex digits. Jetty 12.1.8
+  ;; refuses one in a path segment with a 400 of its own, but forwards one after a `;`
+  ;; under every URI compliance (measured 2026-12-08), and until 0.31.1 those threw at
+  ;; the adapter: Jetty's raw 500, naming the exception. The base now answers them
+  ;; itself, inside the request id and the security headers. The rows Jetty refuses are
+  ;; also asked of the handler directly, the only way to see the guard covers them: which
+  ;; layer answers them through Jetty is Jetty's business, so it is not asserted.
+  (let [seen   (atom [])
+        record (fn [{:keys [uri]}] (swap! seen conj uri) {:status 200 :body "ok"})
+        ;; A parameter and a catch-all too: the match decodes their segments itself, in
+        ;; the request id's layer, before any guard (Phase-3 panel, 2026-12-11).
+        app    (wb/handler {:routes  [["/me" {:get record}] ["/users/:id" {:get record}] ["/files/*rest" {:get record}]]
+                            :session {:key KEY :cookie-attrs {:secure false}}
+                            :csrf    false})
+        taken  (fn [] (let [v @seen] (reset! seen []) v))
+        handle (server/start app {:port 0})
+        wire   (fn [path & options]
+                 (let [{:keys [status-line headers body]} (apply raw-exchange (:port handle) path options)]
+                   [status-line (boolean (re-matches id-pattern (get headers "x-request-id" ""))) (get headers "x-frame-options")
+                    body (taken)]))]
+    (try
+      (is (= ["HTTP/1.1 200 OK" true "DENY" "ok" ["/me"]] (wire "/me"))
+          "witness: a good path reaches the route, which records it, and the base's headers are read off the wire")
+      (is (= ["HTTP/1.1 404 Not Found" true "DENY" "404" []] (wire "/me;x=1"))
+          "witness: Jetty forwards a path with a `;` to the base, and a `;` alone is not what is refused")
+      (is (= ["HTTP/1.1 200 OK" true "DENY" "ok" ["/users/a%20b"]] (wire "/users/a%20b"))
+          "witness: a well-formed escape reaches its route — an escape alone is not what is refused")
+      (doseq [path ["/me;x=%zz" "/me;%zz" "/nope;%zz" "/me;x=%" "/me;x=%4" "/wb/htmx.js;%zz"
+                    "/users/1;%zz" "/users/1;x=%zz" "/files/a;%zz"]]
+        (is (= ["HTTP/1.1 400 Bad Request" true "DENY" "400" []] (wire path))
+            (str path ": the base's own 400, with its request id and headers, and no route ran"
+                 " — a 500 is the raw exception at the adapter; a 400 without the id is Jetty's,"
+                 " so this row no longer reaches the base")))
+      ;; A multipart content type makes the body limit ask the router for the route's
+      ;; spec, which decodes a parameter before anything inner runs (Phase-3 panel).
+      (doseq [method ["GET" "POST"] path ["/users/1;%zz" "/files/a;%zz"]]
+        (is (= ["HTTP/1.1 400 Bad Request" true "DENY" "400" []]
+               (wire path :method method :extra "Content-Type: multipart/form-data; boundary=X\r\nContent-Length: 0\r\n"))
+            (str method " " path " as multipart: the base's own 400 — a 500 is the body limit's route lookup throwing")))
+      (doseq [path ["/me%zz" "/files/a%" "/%E0%A4%A" "/users/%zz" "/files/%zz"]]
+        (is (= ["HTTP/1.1 400 Bad Request" []] ((juxt first last) (wire path)))
+            (str path ": through Jetty, a 400 and no route ran"))
+        (is (= [400 "400" []]
+               (let [r (app {:request-method :get :uri path :scheme :http :server-name "localhost" :server-port 80
+                             :remote-addr "127.0.0.1" :headers {"host" "localhost" "accept" "text/plain"}})]
+                 [(:status r) (:body r) (taken)]))
+            (str path ": called directly, the base's 400 too — the guard covers the whole class, not only what Jetty forwards")))
+      (finally (server/stop handle)))))

@@ -924,7 +924,10 @@ adds it there too — measured, a connection trickling a body holds about 45 KB:
 ```
 
 Jetty answers a malformed request, or one with headers too large, before any handler
-runs, so that 400 or 431 carries none of the base's headers.
+runs, so that 400 or 431 carries none of the base's headers. A path with an escape not
+followed by two hex digits that Jetty forwards — one after a `;`, as `/me;x=%zz` — is the
+base's own 400, with its headers, before any session is read (since 0.31.1; it threw at
+the adapter before).
 
 **Behind a proxy** (since 0.10.0, replacing `:proxy?`, which is refused by name):
 `:security {:proxy-hops n}` says how many proxies you run in front, each APPENDING the

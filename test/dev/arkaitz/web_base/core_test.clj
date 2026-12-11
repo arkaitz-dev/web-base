@@ -735,6 +735,49 @@
       (is (= ["GET /nowhere/SECRET-TOKEN 404 <n>ms"] (access-lines))
           "control: a path no route matches has no template, and logs as it came"))))
 
+(deftest an-undecodable-path-under-a-marked-route-is-a-400-and-its-token-logs-behind-the-prefix
+  ;; The match that picks the logged path decodes a parameter itself, before the base's
+  ;; 400 for an undecodable path: a path it cannot decode matches nothing, so it must log
+  ;; as an unmatched one does — behind a marked route's prefix (since 0.31.1).
+  (let [app (wb/handler (config :routes marked-routes))
+        ask (fn [uri] (app (assoc (mock/request :get "/") :uri uri)))]
+    (lt/with-log
+      (let [r (ask "/login/redeem/SECRET-TOKEN;%zz")]
+        (is (= [400 true] [(:status r) (contains? (:headers r) "X-Request-Id")])
+            "the base's 400, through the request id's layer, not a throw")
+        (is (= ["GET /login/redeem/… 400 <n>ms"] (access-lines)) "logged behind the marked route's prefix")
+        (is (not (clojure.string/includes? (log-lines) "SECRET-TOKEN"))
+            (str "and the token reaches no line: " (log-lines)))))
+    (lt/with-log
+      (is (= 400 (:status (ask "/things/42;%zz"))) "an unmarked route's parameter: the same 400")
+      (is (= ["GET /things/42;%zz 400 <n>ms"] (access-lines)) "control: an unmarked path logs as it came"))))
+
+(deftest an-undecodable-path-is-the-bases-own-400-never-the-host-layout--and-a-sessionless-prefix-answers-in-its-format
+  ;; Out there no session, translations or subject exist for a layout to read: the base's
+  ;; page, as for the outer 500. A sessionless prefix with its own renderer answers in its
+  ;; format, as its 413 does (since 0.31.1).
+  (let [app (wb/handler (config :error-layout (fn [{:keys [content]}] [:main [:p "HOST-LAYOUT"] content])
+                                :sessionless {"/api/" {:handler      (fn [_] {:status 200 :headers {} :body "api"})
+                                                       :render-error (fn [datum _] {:status (:status datum) :headers {}
+                                                                                    :body (str "api-error " (:status datum))})}}))
+        ask (fn [uri] (app (assoc (mock/request :get "/") :uri uri)))]
+    (is (clojure.string/includes? (:body (ask "/nowhere")) "HOST-LAYOUT")
+        "witness: the host's layout renders the router's 404, so its absence below is a choice")
+    (let [r (ask "/page;%zz")]
+      (is (= [400 false] [(:status r) (clojure.string/includes? (str (:body r)) "HOST-LAYOUT")])
+          "the base's own 400 page, not the host's layout"))
+    (is (= [200 "api"] ((juxt :status :body) (ask "/api/x"))) "witness: the prefix is the sessionless route's")
+    (is (= [400 "api-error 400"] ((juxt :status :body) (ask "/api/x;%zz")))
+        "under a sessionless prefix, its own renderer's 400"))
+  (let [app (wb/handler (config :security {:proxy-hops 1}
+                                :sessionless {"/api/" {:handler      (fn [_] {:status 200 :headers {} :body "api"})
+                                                       :render-error (fn [datum r] {:status (:status datum) :headers {}
+                                                                                    :body (str (:status datum) " " (:remote-addr r))})}}))
+        ask (fn [uri] (app (-> (mock/request :get "/") (assoc :uri uri :remote-addr "10.0.0.1")
+                               (mock/header "X-Forwarded-For" "203.0.113.9"))))]
+    (is (= [400 "400 203.0.113.9"] ((juxt :status :body) (ask "/api/x;%zz")))
+        "behind a proxy, the renderer sees the client's address, as on its 413 — not the proxy's")))
+
 (deftest a-session-store-that-throws-on-a-marked-route-logs-a-500-with-the-template-and-the-token-reaches-no-log-line
   (let [broken  (wb/handler (config :routes marked-routes :session {:store (store-that-throws :read)}))
         healthy (wb/handler (config :routes marked-routes))

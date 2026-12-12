@@ -798,14 +798,17 @@
     (throw (ex-info (str "web-base: script " twice " is given twice") {:config-key [:scripts twice]}))))
 
 (defn- wrap-page-assets
-  "Puts `:wb/stylesheets`, `:wb/site-scripts` and `:wb/bundles` — the manifest's two
-  bundles, each `{:path :integrity}` — on every request, each only when there is one,
-  outermost, so the shell links them on a page and on an error page alike."
+  "Puts `:wb/stylesheets`, `:wb/site-scripts`, `:wb/bundles` — the manifest's two
+  bundles, each `{:path :integrity}` — and `:wb/files` — each single file's logical path
+  to the one it is served at — on every request, each only when there is one, outermost,
+  so the shell links them on a page and on an error page alike."
   [handler stylesheets scripts manifest]
   (let [extra (cond-> {}
                 (seq stylesheets) (assoc :wb/stylesheets (vec stylesheets))
                 (seq scripts)     (assoc :wb/site-scripts (vec scripts))
-                (seq manifest)    (assoc :wb/bundles (update-vals manifest #(select-keys % [:path :integrity]))))]
+                (seq manifest)    (assoc :wb/bundles (update-vals (select-keys manifest (keys assets/kinds))
+                                                                  #(select-keys % [:path :integrity])))
+                (seq (:files manifest)) (assoc :wb/files (update-vals (:files manifest) :path)))]
     (if (empty? extra)
       handler
       (fn [request] (handler (merge request extra))))))
@@ -882,7 +885,9 @@
                   of the files they join, and any other bundle-shaped name is not served;
                   checked here against the bytes served and against what the shell links, so
                   a manifest from another build, or from one that left a file out, refuses
-                  to start (optional, since 0.30.0; this shape since 0.31.0)
+                  to start (optional, since 0.30.0; this shape since 0.31.0). Its
+                  `:files`, `{logical {:path :integrity}}`, names single files served
+                  `immutable` under a fingerprint, which `asset-path` answers (since 0.32.0)
 
   Unknown keys are the host's own business — all but the names above, `:assets`,
   `:stylesheets` and `:plugins` among them since 0.11.0, `:scripts` since 0.25.0. Inside the maps the base owns —
@@ -951,7 +956,7 @@
         ;; base's rendered 500, not a raw exception at the adapter. Outside i18n, so it
         ;; renders without a negotiated locale.
         ((:wrap (error/middleware bare-error)))
-        (->> (with-assets assets static (set (map :path (vals asset-manifest))) (sessionless-handler sessionless bare-error) bare-error))
+        (->> (with-assets assets static (assets/served-paths asset-manifest) (sessionless-handler sessionless bare-error) bare-error))
         ;; Outside the assets and the sessionless routes, so no path reads a body the
         ;; limit has not seen. A body read past it throws the 413 datum wherever it is
         ;; read, and the error boundary around the reader renders it. A declared length
@@ -1095,6 +1100,13 @@
   [k]
   (let [n (.toLowerCase (name k) Locale/ROOT)]
     (or (= "href" n) (str/starts-with? n "hx-") (str/starts-with? n "data-hx-"))))
+
+(defn asset-path
+  "The path a page refers to the file served at `logical` by: under a release manifest
+  that names it in `:files`, its fingerprinted path, served `immutable`; otherwise
+  `logical` itself (since 0.32.0)."
+  [request logical]
+  (get (:wb/files request) logical logical))
 
 (defn link
   "`(link href attrs? & body)` → an `<a>` to a page of this application that swaps the

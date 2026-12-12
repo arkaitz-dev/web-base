@@ -123,13 +123,16 @@
   (is (= ::booted (boot (config :asset-manifest M0))) "control: M0 boots, so each refusal below is its own fault")
   (is (= ::booted (boot (config :asset-manifest nil))) "control: no manifest boots")
   (doseq [bad [{} (dissoc M0 :js) (assoc M0 :x 1) [] "m" false]]
-    (is (= [{:config-key [:asset-manifest]} "web-base: :asset-manifest is a map of :css and :js, each {:path :integrity :members}"]
+    (is (= [{:config-key [:asset-manifest]} (str "web-base: :asset-manifest is a map of :css and :js, each {:path :integrity :members},"
+                                                 " and maybe :files, {logical {:path :integrity}}")]
            (boot (config :asset-manifest bad)))
         (str (pr-str bad) ": not the two bundles")))
   (doseq [[label m k message]
           [["an entry with a key more" (assoc-in M0 [:css :size] 1) :css "is a map of :path, :integrity and :members, and nothing else"]
            ["an entry without :members" (update M0 :js dissoc :members) :js "is a map of :path, :integrity and :members, and nothing else"]
            ["an entry that is no map" (assoc M0 :css "/wb/base-5ced12e7.css") :css "is a map of :path, :integrity and :members, and nothing else"]
+           ["an entry that is a list, which destructuring would read as pairs" (assoc M0 :js '(1)) :js
+            "is a map of :path, :integrity and :members, and nothing else"]
            ["the script bundle as the stylesheet" (assoc M0 :css (assoc (:js M0) :members ["/wb/wb.css"])) :css
             ":path \"/wb/base-1877cf8f.js\" is not a bundle's: /wb/base-<8 hex>.css"]
            ["the stylesheet bundle as the script" (assoc M0 :js (assoc (:css M0) :members ["/wb/htmx.min.js" "/wb/nav.js"])) :js
@@ -189,6 +192,72 @@
            (boot (config :asset-manifest M0 :scripts ["/h.js"])))
         "the host's own script, added since the build")))
 
+(def ^:private sprite-int "sha256-y61LyhvyhuJVjqv0sXsRfeKz456HnE+QiOW0EEsDBJg=")
+(def ^:private liar-int "sha256-vTmwqnP9o4tIM8ACTcT30cTd+v3YAft16WihdD0Xf3A=")
+
+(def ^:private MF
+  "M0 with one single file: the host's /sprite.svg, served under its fingerprint."
+  (assoc M0 :files {"/sprite.svg" {:path "/sprite.cbad4bca.svg" :integrity sprite-int}}))
+
+(defn- pub [name] (bytes-of (io/resource (str "public/" name))))
+
+(deftest the-single-file-fixtures-carry-the-bytes-their-names-claim--and-the-liar-does-not
+  (doseq [[name want] [["sprite.cbad4bca.svg" "cbad4bca"] ["sprite.bd39b0aa.svg" "bd39b0aa"] ["sprite.fcbe381b.svg" "fcbe381b"]
+                       ["sprite.fd3547b7.svg" "fd3547b7"] ["sprite.svg" "8f753513"]
+                       ;; The one that must NOT match its name.
+                       ["sprite.0badc0de.svg" "bd39b0aa"]]]
+    (is (some? (io/resource (str "public/" name))) (str "witness: fixture " name " is on the classpath"))
+    (is (= want (some-> (pub name) sha8)) (str "fixture " name ": its bytes hash to " want " — the fixture changed, not the code")))
+  (is (= "SPRITE-CURRENT\n" (text (gunzip (pub "sprite.cbad4bca.svg.gz")))) "the honest .gz decodes to its file")
+  (is (= ["SPRITE-GZLIE\n" "SPRITE-GZLIZ\n"] [(text (pub "sprite.fcbe381b.svg")) (text (gunzip (pub "sprite.fcbe381b.svg.gz")))])
+      "the lying .gz decodes to OTHER bytes of the SAME length, so only a byte comparison refuses it")
+  (is (thrown? java.io.IOException (gunzip (pub "sprite.fd3547b7.svg.gz"))) "the junk .gz is no gzip")
+  (is (not= (text (pub "sprite.svg")) (text (pub "sprite.cbad4bca.svg")))
+      "the logical file differs from its fingerprinted copy, so a body says which one answered"))
+
+(defn- refused-file [logical message]
+  [{:config-key [:asset-manifest :files logical]} (str "web-base: :asset-manifest :files " (pr-str logical) " " message)])
+
+(deftest the-boot-refuses-a-single-file-with-one-fault--naming-it--and-the-same-manifest-without-it-boots
+  (is (= ::booted (boot (config :asset-manifest MF))) "control: MF boots, so each refusal below is its own fault")
+  (is (= ::booted (boot (config :asset-manifest M0))) "control: a manifest without :files boots")
+  (doseq [bad [{} nil [] "f"]]
+    (is (= [{:config-key [:asset-manifest :files]}
+            "web-base: :asset-manifest :files is a map of each single file's logical path to {:path :integrity}"]
+           (boot (config :asset-manifest (assoc M0 :files bad))))
+        (str ":files " (pr-str bad) ": refused as a whole")))
+  (let [entry (get-in MF [:files "/sprite.svg"])
+        with  (fn [logical e] (assoc M0 :files {logical e}))]
+    (doseq [logical ["/sprite" "sprite.svg" "//x/s.svg" :k "/.svg" "/a.b/c"]]
+      (is (= (refused-file logical "is no local path of a file with an extension") (boot (config :asset-manifest (with logical entry))))
+          (str "logical " (pr-str logical) ": refused, naming it")))
+    (doseq [[label e] [["a key more" (assoc entry :members [])] ["no integrity" (dissoc entry :integrity)]
+                       ["no map" "/sprite.cbad4bca.svg"] ["a list" '(1)]]]
+      (is (= (refused-file "/sprite.svg" "is a map of :path and :integrity, and nothing else") (boot (config :asset-manifest (with "/sprite.svg" e))))
+          (str "an entry with " label ": refused")))
+    (doseq [path ["/sprite-cbad4bca.svg" "/x/sprite.cbad4bca.svg" "/sprite.CBAD4BCA.svg" "/sprite.cbad4bc.svg"
+                  "/sprite.cbad4bca.png" "/sprite.svg" 42 nil]]
+      (is (= (refused-file "/sprite.svg" (str ":path " (pr-str path) " is not /sprite.svg named by a fingerprint: /sprite.<8 hex>.svg"))
+             (boot (config :asset-manifest (with "/sprite.svg" (assoc entry :path path)))))
+          (str ":path " (pr-str path) ": not the logical file's fingerprinted name")))
+    (doseq [[label e message]
+            [["a name its bytes do not carry" {:path "/sprite.0badc0de.svg" :integrity liar-int}
+              "→ /sprite.0badc0de.svg: the bytes there fingerprint as bd39b0aa — a manifest from another build"]
+             ["no file there" (assoc entry :path "/sprite.00000000.svg") "→ /sprite.00000000.svg: no file the base serves is there"]
+             ["another file's integrity" (assoc entry :integrity liar-int) "→ /sprite.cbad4bca.svg: its :integrity is not that of the bytes there"]
+             ["a .gz that decodes to other bytes" {:path "/sprite.fcbe381b.svg" :integrity "sha256-/L44G5bnwfBxrhxi735qtfNh3kna+0qc/xJ/rjXrjXg="}
+              "→ /sprite.fcbe381b.svg: its .gz decodes to other bytes"]]]
+      (is (= (refused-file "/sprite.svg" message) (boot (config :asset-manifest (with "/sprite.svg" e)))) (str label ": refused, naming why")))
+    (let [expected (refused-file "/sprite.svg" "has a .gz that does not decode: ")]
+      (is (= expected (prefix-of (boot (config :asset-manifest (with "/sprite.svg" {:path "/sprite.fd3547b7.svg"
+                                                                                     :integrity "sha256-/TVHtw4kWOL1RBcvR1oq1gMdip8RvSCVLsh4SFkdVew="})))
+                                 expected))
+          "a .gz that is no gzip: refused, the rest of the message the JDK's")))
+  (is (= [{:config-key [:asset-manifest]} (str "web-base: :asset-manifest is a map of :css and :js, each {:path :integrity :members},"
+                                               " and maybe :files, {logical {:path :integrity}}")]
+         (boot (config :asset-manifest (assoc MF :fonts {}))))
+      "a key beside :files that the base does not know: refused as a whole"))
+
 (defn- seen [r]
   (let [h (:headers r)]
     {:status (:status r) :cc (get h "Cache-Control") :encoding (get h "Content-Encoding") :vary (get h "Vary")
@@ -234,6 +303,57 @@
       "a member's own path is still served, no-cache")
   (is (= [200 "ROUTE base-00000000.css"] ((juxt :status (comp text :body)) (GET app-m "/files/base-00000000.css")))
       "a route answers a bundle-like name outside /wb/: the shape is the base's alone"))
+
+(def ^:private app-f (delayed (delay (wb/handler (config :asset-manifest MF)))))
+
+(deftest a-single-file-of-the-manifest-is-immutable--in-identity-and-gzip--on-its-304--and-nothing-else-is
+  (let [svg (GET app-f "/sprite.cbad4bca.svg")]
+    (is (= [200 immutable nil "Accept-Encoding" "image/svg+xml" nil "SPRITE-CURRENT\n"]
+           ((juxt :status :cc :encoding :vary :type :cookie (comp text :body)) svg))
+        "the file the manifest names: its bytes, immutable, no session")
+    (let [gz (GET app-f "/sprite.cbad4bca.svg" "Accept-Encoding" "gzip")]
+      (is (= [200 immutable "gzip" "Accept-Encoding" "image/svg+xml"] ((juxt :status :cc :encoding :vary :type) gz)) "gzip: the variant, immutable")
+      (is (Arrays/equals ^bytes (pub "sprite.cbad4bca.svg.gz") ^bytes (:body gz)) "gzip: the variant's own bytes"))
+    (is (some? (:lm svg)) "witness: the file carries a Last-Modified")
+    (is (= [304 immutable] ((juxt :status :cc) (GET app-f "/sprite.cbad4bca.svg" "If-Modified-Since" (:lm svg)))) "its own date: a 304, still immutable"))
+  (is (= [200 "no-cache" "SPRITE-LOGICAL\n"] ((juxt :status :cc (comp text :body)) (GET app-f "/sprite.svg")))
+      "the logical path is still served, no-cache")
+  (is (= [200 "no-cache" "SPRITE-LIAR\n"] ((juxt :status :cc (comp text :body)) (GET app-f "/sprite.bd39b0aa.svg")))
+      "a fingerprint-shaped file the manifest does not name is an ordinary file: served, no-cache — a decision, unlike a stale bundle")
+  (doseq [[label app] [["no manifest" app-0] ["a manifest without :files" app-m]]]
+    (is (= [200 "no-cache" "SPRITE-CURRENT\n"] ((juxt :status :cc (comp text :body)) (GET app "/sprite.cbad4bca.svg")))
+        (str "control, " label ": the same file is no-cache — immutable comes from the entry, not the name")))
+  (is (= [200 immutable] ((juxt :status :cc) (GET app-f "/wb/base-5ced12e7.css"))) "beside :files the bundles are still immutable")
+  (is (= 404 (:status (GET app-f "/wb/base-3812080f.css"))) "and a stale bundle still unserved"))
+
+(deftest a-request-carries-wb-files--and-asset-path-answers-the-served-path--or-the-logical-one
+  (let [mk   (fn [manifest]
+               (wb/handler (config :asset-manifest manifest
+                                   :routes [["/where" {:get (fn [r] {:status 200
+                                                                     :body (pr-str [(:wb/files r) (wb/asset-path r "/sprite.svg")
+                                                                                    (wb/asset-path r "/other.svg") (contains? r :wb/files)
+                                                                                    (some-> (:wb/bundles r) keys set)
+                                                                                    (some->> (:wb/bundles r) vals (map (comp set keys)) set)])})}]])))
+        seen (fn [app] (read-string (text (:body (app (mock/request :get "/where"))))))]
+    (let [[files sprite other has? bundle-kinds bundle-keys] (seen (mk MF))]
+      (is (= {"/sprite.svg" "/sprite.cbad4bca.svg"} files) "the request carries each single file's logical path and served path")
+      (is (= ["/sprite.cbad4bca.svg" "/other.svg" true] [sprite other has?])
+          "asset-path answers the served path for a named file, the logical path for any other")
+      (is (= [#{:css :js} #{#{:path :integrity}}] [bundle-kinds bundle-keys]) "the bundles the request carries are still the two, path and integrity alone")
+      (let [r (GET app-f sprite)]
+        (is (= [200 immutable "SPRITE-CURRENT\n"] ((juxt :status :cc (comp text :body)) r))
+            "what asset-path tells a page is what is served immutable")))
+    (doseq [[label manifest] [["a manifest without :files" M0] ["no manifest" nil]]]
+      (is (= [nil "/sprite.svg" "/other.svg" false] (subvec (seen (mk manifest)) 0 4))
+          (str label ": no :wb/files, and asset-path answers the logical path"))))
+  (let [app (wb/handler (config :asset-manifest MF
+                                :error-layout (fn [{:keys [request content]}]
+                                                [:main [:p#sprite (wb/asset-path request "/sprite.svg")] content])))
+        r   (app (mock/request :get "/no-such-page"))]
+    (is (= 404 (:status r)) "witness: the path answers the error page")
+    (is (str/includes? (text (:body r)) "<p id=\"sprite\">/sprite.cbad4bca.svg</p>")
+        "an error page's layout is told the served path too"))
+  (is (= "/x.svg" (wb/asset-path {} "/x.svg")) "a request with nothing of the base's: the logical path"))
 
 (deftest immutable-is-put-only-on-the-file-found--never-on-what-answers-for-a-missing-one
   (let [served #{"/wb/base-5ced12e7.css"}

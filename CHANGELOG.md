@@ -5,6 +5,22 @@ changes what a working host sees. A **minor** adds, and may break: when it does,
 opens with **Breaking**, says what a host must change, and the README says "since" beside
 the behaviour. Every release is on Clojars as `dev.arkaitz/web-base` and tagged `vX.Y.Z`.
 
+## 0.32.0 — 2026-12-12
+
+- **New: single files under a fingerprint.** `optimise!` takes `:files ["/ui/icons.svg" …]`:
+  each is written beside itself as `/ui/icons.<8 hex>.svg`, with `.gz` and `.br` when they
+  are smaller, read as a member is (`:out` first, then the first root whose path it starts
+  with), and the manifest gains `:files {logical {:path :integrity}}`. The boot checks each
+  as it checks a bundle — the bytes served at its path carry its fingerprint and its
+  integrity, a `.gz` decodes to them, and the path is the logical one's — and refuses
+  naming `[:asset-manifest :files logical]`. They are served `immutable`; the logical path
+  still answers, revalidated. The request carries `:wb/files`, and the new
+  `wb/asset-path request logical` answers the path a page should use: the fingerprinted one
+  under a manifest that names it, the logical one otherwise. For a file a page refers to by
+  its path rather than links, such as uikit-base's SVG sprite.
+- **Fixed:** a manifest entry that is a list was destructured as key-value pairs and threw;
+  it is now refused like any entry that is not a map.
+
 ## 0.31.1 — 2026-12-11
 
 - **Fixed: a path with a malformed escape after a `;` threw at the adapter.** Jetty refuses

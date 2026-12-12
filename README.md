@@ -25,7 +25,7 @@ clinic's appointment book need this, unchanged? If not, it does not belong here.
 
 ```clojure
 ;; deps.edn — from Clojars
-dev.arkaitz/web-base {:mvn/version "0.31.1"}
+dev.arkaitz/web-base {:mvn/version "0.32.0"}
 
 ;; or straight from git, to track a commit
 dev.arkaitz/web-base {:git/url "https://github.com/arkaitz-dev/web-base"
@@ -312,7 +312,7 @@ cookie again, which that store could never revoke anyway.
 | `:stylesheets` | `["/app.css"]`: linked by the shell after `wb.css`, a plugin's before the host's, on every page and error page drawn with the shell (since 0.11.0) |
 | `:scripts` | `["/js/app.js"]`: loaded by the shell on every page and error page it draws, after `/wb/nav.js`, each deferred under the CSP nonce, a plugin's before yours; local paths, each given once. They are the only scripts a page loads: no page has its own (since 0.31.0), because a page arrives swapped in as often as whole (since 0.25.0) |
 | `:plugins` | values contributing the keys above; see "Plugins" (since 0.11.0) |
-| `:asset-manifest` | `{:css {:path "/wb/base-3f9a2c1b.css" :integrity "sha256-…" :members […]} :js {…}}`, written by a release build: the two bundles are served `immutable` and linked by the shell, each with its integrity, in place of the files they join; checked at construction against the bytes served and against what the shell links; see "Assets for production" (since 0.30.0; this shape since 0.31.0) |
+| `:asset-manifest` | `{:css {:path "/wb/base-3f9a2c1b.css" :integrity "sha256-…" :members […]} :js {…}}`, written by a release build: the two bundles are served `immutable` and linked by the shell, each with its integrity, in place of the files they join; checked at construction against the bytes served and against what the shell links; and `:files`, single files served `immutable` under a fingerprint (since 0.32.0); see "Assets for production" (since 0.30.0; this shape since 0.31.0) |
 
 Every malformed or missing required value fails at construction, naming the key, and
 every refusal the base throws says `web-base:` first, so a host's log names who refused.
@@ -1018,9 +1018,17 @@ What follows from it:
   WebKit and Chromium against a corpus of traps, recorded in the repository.
 - A step that rewrites a library's file first — a kit cut to what the host uses — writes
   it into `:out`, which is read first.
+- **A file a page refers to by its path** — an SVG sprite a `<use href>` points into —
+  is no member of a bundle. Name it in `:files` (since 0.32.0): `:files ["/ui/icons.svg"]`
+  writes it beside itself under its fingerprint, `/ui/icons.<8 hex>.svg`, with its `.br`
+  and `.gz` when they are smaller, and the manifest's `:files` names it, checked at boot as a bundle is and served
+  `immutable`. A page asks for the path through `(wb/asset-path request "/ui/icons.svg")`,
+  which answers the fingerprinted one under a manifest that names it and the logical one
+  otherwise, in development as in tests. A fingerprint-shaped name the manifest does not
+  carry is an ordinary file, served revalidated.
 
-In a native image, register the manifest and the bundles as resources, as any other file
-your `:static` serves.
+In a native image, register the manifest, the bundles and the single files as resources,
+as any other file your `:static` serves.
 
 ### A native binary
 

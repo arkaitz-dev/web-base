@@ -222,6 +222,7 @@
   f)
 
 (def ^:private big-css (apply str (repeat 60 "/* note */\n.big-n { color : red ; margin : 0 auto ; }\n")))
+(def ^:private big-svg (str "<svg>" (apply str (for [i (range 60)] (str "<path d=\"M" i " 0h24\"/>"))) "</svg>"))
 (def ^:private big-js (apply str (repeat 60 "/* c */  a : b ;}\n")))
 
 (defn- fixture
@@ -248,7 +249,12 @@
     (put! a (str site "/o/a.css") ".decoy-root{}")
     (put! a (str site "/o/b.js") "decoy()")
     (put! b (str root "/a.css") ".second-entry{}")
-    (let [jar (jar! (io/file base "lib.jar") [[(str root "/a.css") ".jar{}"] [(str root "/c.js") "c()\n"]])]
+    (put! a (str root "/i/icons.svg") "<svg>A</svg>")
+    (put! a (str root "/i/big.svg") big-svg)
+    (put! a (str root "/noext") "x")
+    (put! a (str site "/o/i/icons.svg") "<svg>DECOY</svg>")
+    (put! b (str root "/i/icons.svg") "<svg>B</svg>")
+    (let [jar (jar! (io/file base "lib.jar") [[(str root "/a.css") ".jar{}"] [(str root "/c.js") "c()\n"] [(str root "/i/jar.svg") "<svg>A</svg>"]])]
       {:base base :out out :a a :b b :jar jar})))
 
 (def ^:private roots [{:path "/o/" :root root} {:path "/" :root site}])
@@ -309,6 +315,67 @@
 
 (defn- failure [f]
   (try (f) ::returned (catch ExceptionInfo e [(ex-message e) (ex-data e)])))
+
+(def ^:private icons-a {:path "/o/i/icons.23750e3a.svg" :integrity "sha256-I3UOOkoi5VAStekDur5mTAmFZLILHOYJVNdk1vVZ2DU="})
+
+(deftest optimise-writes-a-single-file-beside-itself-under-its-fingerprint--out-first--in-its-own-root
+  (let [{:keys [out a b jar]} (fixture)
+        result (optimise/optimise! {:roots roots :classpath [a b jar] :out out :manifest "m.edn"
+                                    :bundles {:css ["/o/a.css"] :js ["/o/b.js"]} :files ["/o/i/icons.svg"]})]
+    (is (= {"/o/i/icons.svg" icons-a} (:files result))
+        "the manifest names the file by its fingerprinted path and integrity — shasum's and openssl's — read from dirA, the first entry")
+    (is (= {:css {:path "/wb/base-018915ff.css" :integrity "sha256-AYkV/wUaXEz1i9pndN1veIXFHZVFTj4Ojce2rMK7bSc=" :members ["/o/a.css"]}}
+           (select-keys result [:css]))
+        "witness: the bundles beside it are written as without :files")
+    (is (= #{"m.edn" (str bundles-dir "/base-018915ff.css") (str bundles-dir "/base-3b9dd9f6.js") (str root "/i/icons.23750e3a.svg")}
+           (listing out))
+        "the file is written under its own root, beside its logical path — not under the base's — with no .gz or .br, which would be larger")
+    (is (= "<svg>A</svg>" (slurp (io/file out root "i/icons.23750e3a.svg"))) "its bytes are the source's")
+    (is (= result (edn/read-string (slurp (io/file out "m.edn")))) "the manifest, written as EDN, holds it"))
+  (let [{:keys [out a b jar]} (fixture)
+        _ (put! out (str root "/i/icons.svg") "<svg>OUT</svg>")
+        r (optimise/optimise! {:roots roots :classpath [a b jar] :out out :bundles {:css ["/o/a.css"] :js ["/o/b.js"]} :files ["/o/i/icons.svg"]})]
+    (is (= {:path "/o/i/icons.e54530e1.svg" :integrity "sha256-5UUw4X6S9dQH/FvRV54/pdBaOfgl75GTzmA9F6UQEV4="} (get-in r [:files "/o/i/icons.svg"]))
+        "a copy a step before wrote into :out wins over the classpath's: its fingerprint, its integrity")
+    (is (= ["<svg>OUT</svg>" "<svg>OUT</svg>"] [(slurp (io/file out root "i/icons.e54530e1.svg")) (slurp (io/file out root "i/icons.svg"))])
+        "the fingerprinted copy holds those bytes, and the logical one in :out is left as it was"))
+  (let [{:keys [out a b jar]} (fixture)
+        r (optimise/optimise! {:roots (reverse roots) :classpath [a b jar] :out out :bundles {:css ["/o/a.css"] :js ["/o/b.js"]} :files ["/o/i/icons.svg"]})
+        path (get-in r [:files "/o/i/icons.svg" :path])]
+    (is (= "<svg>DECOY</svg>" (slurp (io/file out site (subs path 1))))
+        "control: with / first, the file is read from that root, as a member is — and written under it"))
+  (let [{:keys [out a]} (fixture)]
+    (optimise/optimise! {:roots roots :classpath [a] :out out :bundles {:css ["/o/a.css"] :js ["/o/b.js"]} :files ["/o/i/big.svg"]})
+    (let [dir (io/file out root "i") plain (read-bytes (io/file dir "big.16a1a470.svg"))]
+      (is (= #{"big.16a1a470.svg" "big.16a1a470.svg.gz" "big.16a1a470.svg.br"} (set (.list dir)))
+          "a big file gets a .gz and a .br beside it, under the fingerprint shasum gives its bytes")
+      (is (Arrays/equals plain ^bytes (second (run-with-stdin ["gzip" "-dc"] (read-bytes (io/file dir "big.16a1a470.svg.gz"))))) ".gz decodes to it")
+      (is (Arrays/equals plain ^bytes (second (run-with-stdin ["brotli" "-dc"] (read-bytes (io/file dir "big.16a1a470.svg.br"))))) ".br decodes to it")))
+  (let [{:keys [out a b jar]} (fixture)
+        r (optimise/optimise! {:roots roots :classpath [a b jar] :out out :bundles {:css ["/o/a.css"] :js ["/o/b.js"]} :files ["/o/i/jar.svg"]})]
+    (is (= [{:path "/o/i/jar.23750e3a.svg" :integrity (:integrity icons-a)} "<svg>A</svg>"]
+           [(get-in r [:files "/o/i/jar.svg"]) (slurp (io/file out root "i/jar.23750e3a.svg"))])
+        "a file only a jar holds — a kit's sprite — is read from it, as a member is"))
+  (let [{:keys [out a]} (fixture)]
+    (is (not (contains? (optimise/optimise! {:roots roots :classpath [a] :out out :bundles {:css ["/o/a.css"] :js ["/o/b.js"]}}) :files))
+        "without :files the manifest has no :files")))
+
+(deftest optimise-refuses-a-single-file-it-cannot-write--naming-why--and-writes-nothing-then
+  (doseq [[files message]
+          [[[] "web-base optimise: :files is a vector of the local paths of single files, each once and with an extension — []"]
+           [["/o/i/icons.svg" "/o/i/icons.svg"] (str "web-base optimise: :files is a vector of the local paths of single files, each once and"
+                                                     " with an extension — [\"/o/i/icons.svg\" \"/o/i/icons.svg\"]")]
+           [["/o/noext"] "web-base optimise: :files is a vector of the local paths of single files, each once and with an extension — [\"/o/noext\"]"]
+           [["/o/.svg"] "web-base optimise: :files is a vector of the local paths of single files, each once and with an extension — [\"/o/.svg\"]"]
+           [["/o/a.b/c"] "web-base optimise: :files is a vector of the local paths of single files, each once and with an extension — [\"/o/a.b/c\"]"]
+           [["o/i/icons.svg"] "web-base optimise: :files is a vector of the local paths of single files, each once and with an extension — [\"o/i/icons.svg\"]"]
+           [["/o/absent.svg"] (str "web-base optimise: /o/absent.svg is not under " root " on the classpath")]
+           [["/elsewhere/x.svg"] "web-base optimise: no root serves /elsewhere/x.svg"]]
+          :let [{:keys [out a]} (fixture)
+                r (failure #(optimise/optimise! {:roots [{:path "/o/" :root root}] :classpath [a] :out out :manifest "m.edn"
+                                                 :bundles {:css ["/o/a.css"] :js ["/o/b.js"]} :files files}))]]
+    (is (= message (first r)) (str (pr-str files) ": refused, naming why"))
+    (is (= #{} (listing out)) (str (pr-str files) ": nothing written"))))
 
 (deftest optimise-refuses-what-it-cannot-join--naming-why--and-writes-nothing-then
   (let [run (fn [bundles & [classpath-of]]
@@ -450,7 +517,7 @@
         sheets  ["/o/a.css"]
         scripts ["/o/a.js"]
         result  (optimise/optimise! {:roots [assets/base-root {:path "/o/" :root root}] :classpath [(io/file "resources") a] :out out
-                                     :bundles (wshell/linked sheets scripts)})
+                                     :bundles (wshell/linked sheets scripts) :files ["/o/i/icons.svg"]})
         config  {:routes [["/" {:wb/layouts [wshell/page] :get (fn [_] {:status 200 :body [:p "home"]})}]]
                  :session {:store (memory/memory-store)} :csrf false
                  :assets [{:path "/o/" :root root}] :stylesheets sheets :scripts scripts :asset-manifest result}
@@ -481,6 +548,13 @@
           (is (and (str/includes? css ".wb-main") (str/ends-with? css "\n.a{color:red}"))
               "witness: the stylesheet bundle is the base's sheet, then the host's, minified")
           (is (and (str/includes? js "htmx") (str/includes? js "\n;\nvar a = f // tail")) "witness: the script bundle holds htmx, nav.js, then the host's"))
+        (let [{:keys [path integrity]} (get-in result [:files "/o/i/icons.svg"])
+              r    (get* path)
+              body (.readAllBytes (io/input-stream (:body r)))]
+          (is (= ["/o/i/icons.23750e3a.svg" [200 "public, max-age=31536000, immutable"]] [path [(:status r) (get-in r [:headers "Cache-Control"])]])
+              "the single file optimise! wrote boots and is served immutable at the path its manifest names")
+          (is (= ["<svg>A</svg>" integrity] [(String. ^bytes body "UTF-8") (sri body)])
+              "its bytes are the source's, and its integrity in the manifest that of the bytes served, by the test's own digest"))
         (let [br (get* (get-in result [:js :path]) "br")]
           (is (= ["br" true] [(get-in br [:headers "Content-Encoding"])
                               (Arrays/equals ^bytes (read-bytes (io/file out bundles-dir (subs (get-in result [:js :path]) 4)))

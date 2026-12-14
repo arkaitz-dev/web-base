@@ -441,11 +441,30 @@
   [css]
   (some (fn [[kind text]] (when (= :text kind) (re-matches #"(?i)@(?:import|charset|namespace)" text))) (lex css)))
 
+(defn- script-member
+  "Script `text`, the member at `path`, as a release carries it: without the lines that are
+  only a comment or blank — the rule uikit-base's cut applies to its own script — so a
+  source keeps its prose and a release does not ship it. Every other line is kept as
+  written, in order, one newline apart, so no statement runs into another; a comment after
+  code stays, since telling it from a `//` inside a string takes a reader of the syntax.
+  A line opening with `//` is data inside a template literal or a string a backslash
+  carries over the line, which this rule cannot see: a member holding a backtick, or a
+  line ending in a backslash, is kept whole, and the build says so on stderr."
+  [path ^String text]
+  (if (or (str/includes? text "`") (re-find #"(?m)\\\r?$" text))
+    (do (binding [*out* *err*]
+          (println (str "web-base optimise: " path " is bundled with its comment lines: it holds a backtick or a line"
+                        " ending in \\, where a line opening with // may be data")))
+        text)
+    (let [kept (remove #(re-matches #"\s*(?://[^\n]*)?" %) (str/split text #"\n"))]
+      (cond-> (str/join "\n" kept)
+        (and (seq kept) (str/ends-with? text "\n")) (str "\n")))))
+
 (defn- joined
   "The bytes of bundle `kind`: each of `paths`, read where `member-bytes` finds it — a
-  stylesheet minified — in order, a stylesheet after a newline, a script after `;` on a
-  line of its own, so a script that ends without one, or inside a line comment, cannot
-  run into the next. A member's leading byte-order mark is dropped: inside the bundle it
+  stylesheet minified, a script without its comment lines (`script-member`) — in order,
+  a stylesheet after a newline, a script after `;` on a line of its own, so a script that
+  ends without one, or inside a line comment, cannot run into the next. A member's leading byte-order mark is dropped: inside the bundle it
   would be part of whatever follows it. A member is refused when its extension is not its
   kind's, and a stylesheet that holds a rule only the head of a sheet may hold."
   ^bytes [kind paths member-bytes]
@@ -461,7 +480,7 @@
                                                    " head of a stylesheet — inside the bundle it would be dropped")
                                               {:member p})))
                             (minify-css text))
-                        text))))]
+                        (script-member p text)))))]
     (.getBytes ^String (str/join (if (= :css kind) "\n" "\n;\n") (doall texts)) "UTF-8")))
 
 (defn optimise!

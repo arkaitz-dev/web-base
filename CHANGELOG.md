@@ -5,6 +5,16 @@ changes what a working host sees. A **minor** adds, and may break: when it does,
 opens with **Breaking**, says what a host must change, and the README says "since" beside
 the behaviour. Every release is on Clojars as `dev.arkaitz/web-base` and tagged `vX.Y.Z`.
 
+## 0.32.1 — unreleased
+
+- **Fixed: a release's script carried its members' comment lines.** Only uikit-base's
+  `ui.js` arrived without them, cut by the kit; the base's `nav.js` (22 lines) and a host's
+  own scripts were joined as written. `optimise!` now drops, from every script it joins,
+  each line that is only a `//` comment or blank, keeping every other line as written and a
+  newline between them. A member holding a backtick or a line ending in `\` is joined whole
+  — a line of it opening with `//` may be data — and the build names it on stderr. Measured
+  on a host's bundle: 46,240 bytes to 44,510, 14,679 to 14,037 in Brotli.
+
 ## 0.32.0 — 2026-12-12
 
 - **New: single files under a fingerprint.** `optimise!` takes `:files ["/ui/icons.svg" …]`:

@@ -25,7 +25,7 @@ clinic's appointment book need this, unchanged? If not, it does not belong here.
 
 ```clojure
 ;; deps.edn — from Clojars
-dev.arkaitz/web-base {:mvn/version "0.32.0"}
+dev.arkaitz/web-base {:mvn/version "0.32.1"}
 
 ;; or straight from git, to track a commit
 dev.arkaitz/web-base {:git/url "https://github.com/arkaitz-dev/web-base"
@@ -1009,6 +1009,11 @@ What follows from it:
   refused, since a browser honours them only at the head of a sheet; scripts are kept
   apart by a `;` on a line of its own, so one that ends without one, or inside a line
   comment, cannot run into the next. A member refused leaves nothing written.
+- **A script is bundled without its comment lines** (since 0.32.1): a line that is only a
+  `//` comment, or blank, is dropped, and every other line is kept as written — a script is
+  never minified, so its source stays the readable one. A member holding a backtick, or a
+  line ending in `\`, is bundled whole, since a line of it opening with `//` may be data,
+  and the build says so on stderr.
 - **The build needs `brotli`** on its PATH (`:brotli` names another program); a release
   without it stops there rather than ship uncompressed. Each run of it is bounded
   (`:timeout-ms`).

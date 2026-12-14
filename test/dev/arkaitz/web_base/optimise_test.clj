@@ -313,6 +313,35 @@
       (is (Arrays/equals plain ^bytes (second (run-with-stdin ["gzip" "-dc"] gz))) (str file ".gz decodes to it"))
       (is (Arrays/equals plain ^bytes (second (run-with-stdin ["brotli" "-dc"] br))) (str file ".br decodes to it")))))
 
+(deftest optimise-bundles-each-script-without-its-comment-lines--and-whole-one-where-such-a-line-may-be-data
+  (let [base (temp-dir) out (io/file base "out") a (io/file base "dirA")
+        prose (str "// what this script does,\n  // indented, and a tab before the next\n\t// one\n\n"
+                   "var x = 1; // a comment after code stays\n \t\n"
+                   "var s = \"// in a string\";\n  if (x) { s = s + x }\n// the end\n")
+        tpl   "var t = `\n// a line of the template, data\n`;\n// a comment\n"
+        cont  "var c = \"one \\\n// two, the same string\";\n// a comment\n"
+        err   (java.io.StringWriter.)]
+    (put! a (str root "/prose.js") prose)
+    (put! a (str root "/tpl.js") tpl)
+    (put! a (str root "/cont.js") cont)
+    (put! a (str root "/x.css") ".x{}")
+    (is (= [4 2] (let [ls (str/split prose #"\n")] [(count (filter #(re-matches #"\s*//.*" %) ls)) (count (filter str/blank? ls))]))
+        "witness: the member holds four comment lines and two blank ones, so a bundle without them has dropped something")
+    (let [r (binding [*err* err]
+              (optimise/optimise! {:roots [{:path "/o/" :root root}] :classpath [a] :out out
+                                   :bundles {:css ["/o/x.css"] :js ["/o/prose.js" "/o/tpl.js" "/o/cont.js"]}}))]
+      (is (= (str "var x = 1; // a comment after code stays\nvar s = \"// in a string\";\n  if (x) { s = s + x }\n"
+                  "\n;\n" tpl "\n;\n" cont)
+             (bundle-text out (subs (get-in r [:js :path]) 4)))
+          (str "prose.js without its comment and blank lines, the rest of each line as written and in order; tpl.js and"
+               " cont.js whole, since a line of theirs opening with // is data"))
+      (is (= [(str "web-base optimise: /o/tpl.js is bundled with its comment lines: it holds a backtick or a line ending"
+                   " in \\, where a line opening with // may be data")
+              (str "web-base optimise: /o/cont.js is bundled with its comment lines: it holds a backtick or a line ending"
+                   " in \\, where a line opening with // may be data")]
+             (str/split-lines (str err)))
+          "each member kept whole is named on stderr, and no other"))))
+
 (defn- failure [f]
   (try (f) ::returned (catch ExceptionInfo e [(ex-message e) (ex-data e)])))
 

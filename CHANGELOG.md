@@ -5,7 +5,7 @@ changes what a working host sees. A **minor** adds, and may break: when it does,
 opens with **Breaking**, says what a host must change, and the README says "since" beside
 the behaviour. Every release is on Clojars as `dev.arkaitz/web-base` and tagged `vX.Y.Z`.
 
-## 0.32.2 — unreleased
+## 0.32.2 — 2026-12-15
 
 - **Fixed: every release build said htmx was bundled with its comment lines.** It has none:
   it is one line holding a backtick, which is why it is joined whole. The build now names a

@@ -5,7 +5,7 @@ changes what a working host sees. A **minor** adds, and may break: when it does,
 opens with **Breaking**, says what a host must change, and the README says "since" beside
 the behaviour. Every release is on Clojars as `dev.arkaitz/web-base` and tagged `vX.Y.Z`.
 
-## 0.32.1 — unreleased
+## 0.32.1 — 2026-12-15
 
 - **Fixed: a release's script carried its members' comment lines.** Only uikit-base's
   `ui.js` arrived without them, cut by the kit; the base's `nav.js` (22 lines) and a host's

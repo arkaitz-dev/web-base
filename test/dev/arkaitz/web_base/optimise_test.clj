@@ -313,34 +313,39 @@
       (is (Arrays/equals plain ^bytes (second (run-with-stdin ["gzip" "-dc"] gz))) (str file ".gz decodes to it"))
       (is (Arrays/equals plain ^bytes (second (run-with-stdin ["brotli" "-dc"] br))) (str file ".br decodes to it")))))
 
-(deftest optimise-bundles-each-script-without-its-comment-lines--and-whole-one-where-such-a-line-may-be-data
+(deftest optimise-bundles-each-script-without-its-comment-lines--and-whole-one-where-such-a-line-may-be-data--said-only-when-it-has-one
   (let [base (temp-dir) out (io/file base "out") a (io/file base "dirA")
         prose (str "// what this script does,\n  // indented, and a tab before the next\n\t// one\n\n"
                    "var x = 1; // a comment after code stays\n \t\n"
                    "var s = \"// in a string\";\n  if (x) { s = s + x }\n// the end\n")
         tpl   "var t = `\n// a line of the template, data\n`;\n// a comment\n"
         cont  "var c = \"one \\\n// two, the same string\";\n// a comment\n"
+        tick  "var h = `a`; var g = 1 // after code"
         err   (java.io.StringWriter.)]
     (put! a (str root "/prose.js") prose)
     (put! a (str root "/tpl.js") tpl)
     (put! a (str root "/cont.js") cont)
+    (put! a (str root "/tick.js") tick)
     (put! a (str root "/x.css") ".x{}")
     (is (= [4 2] (let [ls (str/split prose #"\n")] [(count (filter #(re-matches #"\s*//.*" %) ls)) (count (filter str/blank? ls))]))
         "witness: the member holds four comment lines and two blank ones, so a bundle without them has dropped something")
+    (is (not-any? #(re-matches #"\s*(?://.*)?" %) (str/split tick #"\n"))
+        "witness: tick.js, like htmx.min.js, holds a backtick and no line the rule would drop")
     (let [r (binding [*err* err]
               (optimise/optimise! {:roots [{:path "/o/" :root root}] :classpath [a] :out out
-                                   :bundles {:css ["/o/x.css"] :js ["/o/prose.js" "/o/tpl.js" "/o/cont.js"]}}))]
+                                   :bundles {:css ["/o/x.css"] :js ["/o/prose.js" "/o/tpl.js" "/o/cont.js" "/o/tick.js"]}}))]
       (is (= (str "var x = 1; // a comment after code stays\nvar s = \"// in a string\";\n  if (x) { s = s + x }\n"
-                  "\n;\n" tpl "\n;\n" cont)
+                  "\n;\n" tpl "\n;\n" cont "\n;\n" tick)
              (bundle-text out (subs (get-in r [:js :path]) 4)))
           (str "prose.js without its comment and blank lines, the rest of each line as written and in order; tpl.js and"
-               " cont.js whole, since a line of theirs opening with // is data"))
+               " cont.js whole, since a line of theirs opening with // is data, and tick.js as written"))
       (is (= [(str "web-base optimise: /o/tpl.js is bundled with its comment lines: it holds a backtick or a line ending"
                    " in \\, where a line opening with // may be data")
               (str "web-base optimise: /o/cont.js is bundled with its comment lines: it holds a backtick or a line ending"
                    " in \\, where a line opening with // may be data")]
              (str/split-lines (str err)))
-          "each member kept whole is named on stderr, and no other"))))
+          (str "each member kept whole that holds a line the rule would drop is named on stderr, and no other:"
+               " tick.js, with none, is joined as written and goes unsaid")))))
 
 (defn- failure [f]
   (try (f) ::returned (catch ExceptionInfo e [(ex-message e) (ex-data e)])))

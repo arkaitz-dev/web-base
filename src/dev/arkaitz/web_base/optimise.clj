@@ -449,16 +449,20 @@
   code stays, since telling it from a `//` inside a string takes a reader of the syntax.
   A line opening with `//` is data inside a template literal or a string a backslash
   carries over the line, which this rule cannot see: a member holding a backtick, or a
-  line ending in a backslash, is kept whole, and the build says so on stderr."
+  line ending in a backslash, is kept whole, and when it holds a line the rule would have
+  dropped the build says so on stderr — a member with none, as htmx's, goes unsaid."
   [path ^String text]
-  (if (or (str/includes? text "`") (re-find #"(?m)\\\r?$" text))
-    (do (binding [*out* *err*]
-          (println (str "web-base optimise: " path " is bundled with its comment lines: it holds a backtick or a line"
-                        " ending in \\, where a line opening with // may be data")))
-        text)
-    (let [kept (remove #(re-matches #"\s*(?://[^\n]*)?" %) (str/split text #"\n"))]
-      (cond-> (str/join "\n" kept)
-        (and (seq kept) (str/ends-with? text "\n")) (str "\n")))))
+  (let [lines     (str/split text #"\n")
+        droppable #(re-matches #"\s*(?://[^\n]*)?" %)]
+    (if (or (str/includes? text "`") (re-find #"(?m)\\\r?$" text))
+      (do (when (some droppable lines)
+            (binding [*out* *err*]
+              (println (str "web-base optimise: " path " is bundled with its comment lines: it holds a backtick or a line"
+                            " ending in \\, where a line opening with // may be data"))))
+          text)
+      (let [kept (remove droppable lines)]
+        (cond-> (str/join "\n" kept)
+          (and (seq kept) (str/ends-with? text "\n")) (str "\n"))))))
 
 (defn- joined
   "The bytes of bundle `kind`: each of `paths`, read where `member-bytes` finds it — a

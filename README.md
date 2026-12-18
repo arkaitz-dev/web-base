@@ -25,7 +25,7 @@ clinic's appointment book need this, unchanged? If not, it does not belong here.
 
 ```clojure
 ;; deps.edn — from Clojars
-dev.arkaitz/web-base {:mvn/version "0.32.2"}
+dev.arkaitz/web-base {:mvn/version "0.32.3"}
 
 ;; or straight from git, to track a commit
 dev.arkaitz/web-base {:git/url "https://github.com/arkaitz-dev/web-base"
@@ -363,7 +363,7 @@ It is the product, so it is written down, outermost first:
 
 ```
 request-id → security headers → proxy (opt-in) → body limit → [assets, sessionless]
-→ error boundary → session → subject → params → i18n → declared-length 413
+→ error boundary → session → subject → charset 415 → params → i18n → declared-length 413
 → multipart (declared routes) → csrf
 → router: error → gate → render → coercion → handler
 ```
@@ -681,7 +681,13 @@ not the text fields, not the empty part of an input left empty, which is written
 it the route takes its file size plus the base's limit. A part past them, or a body past
 them as it is read, is the 413 page in the negotiated language, its datum naming the bound under
 `:wb/limit` — `:file-size`, `:files` or `:body` — for the `:error-layout` to tell the
-person which one to fix. A body the parser cannot read, or a text field past
+person which one to fix. A text field in a charset the JVM cannot decode — the header's, the
+part's own, or an html5 `_charset_` field's — is your 415 page in the person's language
+(since 0.32.3; a 500 before), and so is a header charset that does not write ASCII as ASCII
+(UTF-16, UTF-32, EBCDIC), in which the parser cannot find where a part's headers end. Part
+headers whose bytes do not decode back to their line ends — a lead byte EUC-JP or Big5-HKSCS
+reads together with the CR — are a body the parser cannot read: the 413 that names no bound
+(since 0.32.3; a 500 before). A body the parser cannot read, or a text field past
 `:max-file-size` (the parser bounds every part it reads by it — the empty part of an
 input left empty is skipped unread, bounded by the body alone), is a 413 that names no bound, so a
 layout reading `:wb/limit` keeps a default. A body whose declared length is already past
@@ -928,6 +934,16 @@ runs, so that 400 or 431 carries none of the base's headers. A path with an esca
 followed by two hex digits that Jetty forwards — one after a `;`, as `/me;x=%zz` — is the
 base's own 400, with its headers, before any session is read (since 0.31.1; it threw at
 the adapter before).
+
+A form whose body names a charset the JVM cannot decode — `charset=nope-zz`, or a name no
+charset may have — is the base's own 415 page (since 0.32.3). Ring's parameter parser threw
+on it, and the base answered a 500 and logged the stack at ERROR, for a fault that is the
+client's. It is judged exactly as Ring would have read the body: an urlencoded type, a body,
+and the charset Ring's reader finds, so a charset it ignores (`charset=@@`) is decoded as
+UTF-8 as before. It is decided before routing, so such a body to a path no route serves is a
+415 too, not a 404. Assets and `:sessionless` paths never reach it; a webhook reads its own
+body. A query string under such a charset is left as Ring leaves it: a pair holding a `%` or
+a `+` is dropped, without an error, and the rest arrive.
 
 **Behind a proxy** (since 0.10.0, replacing `:proxy?`, which is refused by name):
 `:security {:proxy-hops n}` says how many proxies you run in front, each APPENDING the

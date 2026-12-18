@@ -7,7 +7,8 @@
 
     request-id → security headers → proxy (opt-in) → body limit
     → [/wb/ assets → sessionless routes → host static → ] error boundary → session → subject
-    → params → i18n → declared-length 413 → multipart (declared routes only) → csrf
+    → charset 415 → params → i18n → declared-length 413 → multipart (declared routes only)
+    → csrf
     → ring-handler
         router, per matched route: error → gate → render → coercion → guard → handler
         default handler: 404 / 405 / nil-handler 500
@@ -26,7 +27,9 @@
   everything after it, so a `:locale-fn` can read the subject and a refused request's
   page knows who asked (since 0.17.0); session sits outside csrf (the token lives
   in the session); params sits outside csrf because the token may arrive as a
-  form field; i18n sits outside csrf so a refused request's error page speaks
+  form field; the charset 415 sits just outside params, because params decodes the
+  body in the charset the request names and threw on one the JVM lacks (since 0.32.3);
+  i18n sits outside csrf so a refused request's error page speaks
   the negotiated language. Error sits outside gate and render inside the
   router: a predicate or a layout may throw, and a refusal is an error datum.
   The default handler runs outside router middleware, so the request id, the
@@ -446,6 +449,26 @@
     (when-not (or (.delete file) (not (.exists file)))
       (tools-log/warn "an uploaded temporary file could not be deleted" {:file (.getPath file)}))))
 
+(defn- decodable-charset?
+  "Whether the JVM decodes `charset`. An illegal name is one it cannot."
+  [^String charset]
+  (try (java.nio.charset.Charset/isSupported charset)
+       (catch java.nio.charset.IllegalCharsetNameException _ false)))
+
+(def ^:private header-alphabet
+  "Every character a multipart body's boundaries and part headers are written in."
+  "\r\n -:;=\"/._ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789")
+
+(defn- ascii-compatible?
+  "Whether `charset` reads a multipart body's boundaries and headers as ASCII does. The
+  parser reads them in the request's charset, and one that does not — UTF-16, UTF-32,
+  EBCDIC — never finds where a part's headers end, and threw an IllegalStateException
+  (measured 2026-12-18, commons-fileupload2 through ring-core 1.15.5). Judged by decoding,
+  as the parser reads: some charsets the JVM has only decode, and asking one to encode
+  threw in turn."
+  [^String charset]
+  (= header-alphabet (String. (.getBytes ^String header-alphabet "US-ASCII") charset)))
+
 (defn- wrap-multipart
   "Parses the multipart body of a request whose route declared `:wb/multipart`, with its
   limits, into `:multipart-params` and `:params`, where CSRF then reads its token. A file
@@ -457,6 +480,9 @@
   [handler spec-for render-error]
   (let [parse ((:wrap (error/middleware render-error))
                (fn [{::keys [spec created] :as request}]
+                 (when-let [charset (req/character-encoding request)]
+                   (when (and (decodable-charset? charset) (not (ascii-compatible? charset)))
+                     (error/throw! {:status 415})))
                  (try {::parsed (multipart/multipart-params-request
                                  (dissoc request ::spec ::created)
                                  (assoc (select-keys spec [:max-file-size])
@@ -466,7 +492,18 @@
                       ;; ex-info. The body's own failures, read through this parse, keep
                       ;; their status.
                       (catch FileUploadException e (too-large! e))
-                      (catch clojure.lang.ExceptionInfo e (too-large! e)))))]
+                      (catch clojure.lang.ExceptionInfo e (too-large! e))
+                      ;; Part headers that do not decode back to their line ends — a byte a
+                      ;; multibyte charset (EUC-JP, Big5-HKSCS) reads together with the CR —
+                      ;; are a body the parser cannot read, as a malformed one is (measured
+                      ;; 2026-12-18; it was a 500).
+                      (catch IllegalStateException e (too-large! e))
+                      ;; A field decoded in a charset the JVM does not have — the
+                      ;; header's, a part's own, or an html5 `_charset_` — is the
+                      ;; client's 415, not a 500 (measured 2026-12-18).
+                      (catch java.io.UnsupportedEncodingException _ (error/throw! {:status 415}))
+                      (catch java.nio.charset.UnsupportedCharsetException _ (error/throw! {:status 415}))
+                      (catch java.nio.charset.IllegalCharsetNameException _ (error/throw! {:status 415})))))]
     (fn [request]
       (if-let [spec (spec-for request)]
         (let [created (atom [])]
@@ -663,6 +700,20 @@
              (catch IllegalArgumentException _ false))
       (handler request)
       (render {:status 400} request))))
+
+(defn- refusing-unknown-charset
+  "`handler`, answering 415 through `render` for an urlencoded body whose charset the JVM
+  cannot decode. Ring's params decode such a body with that charset and threw, which the
+  base answered as its own 500 and logged at ERROR with a stack (measured 2026-12-18,
+  ring-core 1.15.5). The client's fault, now said as one. Judged by Ring's own predicates
+  — `urlencoded-form?`, a body, `character-encoding` — so it refuses exactly what Ring
+  would have decoded, and nothing else."
+  [handler render]
+  (fn [request]
+    (let [charset (req/character-encoding request)]
+      (if (and charset (req/urlencoded-form? request) (:body request) (not (decodable-charset? charset)))
+        (render {:status 415} request)
+        (handler request)))))
 
 (defn- with-assets
   "Assets first — the base's `/wb/` before any other, so nothing can shadow the base's
@@ -947,6 +998,10 @@
         (security/wrap-declared-over render-error)
         (cond-> i18n (i18n/wrap i18n))
         params/wrap-params
+        ;; Just outside the params it protects, inside the outer error boundary: assets
+        ;; and sessionless routes never reach params, so a webhook keeps its own body. No
+        ;; locale exists yet, so the page is the base's own, as the boundary's is here.
+        (refusing-unknown-charset bare-error)
         ;; Just inside the session it reads, and outside everything else: a `:locale-fn`
         ;; and the error page of a refused upload or token see who is asking.
         (gate/wrap-subject subject-fn)

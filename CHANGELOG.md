@@ -5,6 +5,22 @@ changes what a working host sees. A **minor** adds, and may break: when it does,
 opens with **Breaking**, says what a host must change, and the README says "since" beside
 the behaviour. Every release is on Clojars as `dev.arkaitz/web-base` and tagged `vX.Y.Z`.
 
+## 0.32.3 — unreleased
+
+- **Fixed: a form in a charset the JVM cannot decode was the base's 500.** Ring's parameter
+  parser threw on `charset=nope-zz` — or on a name no charset may have — and the base
+  answered its 500 page and logged the stack at ERROR, so any client could fill a host's
+  log with errors at will. It is now the client's 415: the base's own page for an
+  urlencoded body, judged exactly as Ring reads one, and your `:error-layout`'s 415 in the
+  person's language for a field of a declared multipart body, whether the charset is the
+  header's, the part's or `_charset_`'s — and for a multipart header charset the JVM has
+  but that does not write ASCII as ASCII (UTF-16, UTF-32, EBCDIC), which the parser threw
+  on as well. Part headers that do not decode back to their line ends (a lead byte EUC-JP
+  or Big5-HKSCS reads with the CR) were a 500 too, and are now the 413 of a body the parser
+  cannot read. Nothing is logged but the access line. Assets, `:sessionless` paths and
+  multipart on an undeclared route are untouched. A query string under such a charset still
+  loses, silently and as Ring decides, every pair holding a `%` or a `+`.
+
 ## 0.32.2 — 2026-12-15
 
 - **Fixed: every release build said htmx was bundled with its comment lines.** It has none:

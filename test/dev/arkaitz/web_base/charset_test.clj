@@ -1,7 +1,9 @@
 (ns dev.arkaitz.web-base.charset-test
   "A body in a charset the JVM cannot decode is the client's 415, never the base's 500.
   Until 0.32.3 Ring's params and multipart decoding threw on one, and the base answered
-  its own 500 and logged the stack at ERROR (measured 2026-12-18, ring-core 1.15.5).
+  its own 500 and logged the stack at ERROR (measured 2026-12-18, ring-core 1.15.5). And
+  an escape Ring cannot decode is the client's 400: until 0.32.4 Ring dropped its pair in
+  silence and ran the route on the rest (measured 2026-12-19, ring-codec 1.3.0).
   Every row is one request through the assembled handler, observed as its status, its
   body, which route ran, what the host's error layout was handed, and the WHOLE log."
   (:require [clojure.string :as str]
@@ -236,3 +238,134 @@
           (str cs " with a lead byte before the header's CRLF: the host's 413 naming no bound, as any body the parser"
                " cannot read, the route not run, only the access line. A 500 with an IllegalStateException entry"
                " means wrap-multipart does not catch the parser's refusal of the headers")))))
+
+(defn- with-query
+  "`r` carrying `query` as its raw query string: ring-mock refuses a path whose query holds
+  a malformed escape, which is the very request these rows send."
+  [r query]
+  (assoc r :query-string query))
+
+(defn- raw
+  "A `method` request to `path` whose body is `bytes` as given, typed by `content-type`,
+  with a Content-Length unless `:length? false`."
+  [method path content-type ^bytes bytes & {:keys [length?] :or {length? true}}]
+  (cond-> (assoc (mock/request method path) :body (java.io.ByteArrayInputStream. bytes))
+    true    (assoc-in [:headers "content-type"] content-type)
+    length? (assoc-in [:headers "content-length"] (str (alength bytes)))
+    length? (assoc :content-length (alength bytes))))
+
+(defn- utf-16be ^bytes [^String s] (.getBytes s "UTF-16BE"))
+
+(deftest a-query-or-urlencoded-body-holding-a-percent-not-followed-by-two-hex-digits-is-the-bases-bare-400--no-route-runs--and-every-other-request-reaches-its-route-with-every-pair-and-its-body-intact
+  (let [ran  (atom []) seen (atom ::never)
+        ;; The params sorted, so a row pins every pair and nothing else; and the body the
+        ;; route reads, so a guard that read it and handed on nothing is seen.
+        echo (fn [k] (fn [r] (swap! ran conj k)
+                       {:status 200 :body (pr-str [(into (sorted-map) (:params r)) (some-> (:body r) slurp)])}))
+        app  (wb/handler {:routes         [["/f" {:get (echo :f) :post (echo :f)}]
+                                           ["/m" {:wb/multipart {:max-file-size 12} :post (echo :m)}]
+                                           ["/boom" {:get (fn [_] (throw (IllegalStateException. "x")))}]]
+                          :session        {:key KEY}
+                          :csrf           false
+                          :max-body-bytes 64
+                          :error-layout   (fn [{:keys [content error]}] (reset! seen error) [:main "HOST" content])
+                          :i18n           {:dict {:en {:hi "Hello"}} :default-locale :en}
+                          :sessionless    {"/sl" (fn [_] (swap! ran conj :sl) {:status 200 :headers {} :body "sl"})}})
+        see    (partial observe app ran seen)
+        served (fn [method path params body]
+                 [200 (pr-str [params body]) [(if (= path "/m") :m :f)] ::never (access (str method " " path " 200 <n>ms"))])
+        bare   (fn [method path] [400 (page 400 (frag 400)) [] ::never (access (str method " " path " 400 <n>ms"))])
+        get-q  (fn [query] (with-query (request :get "/f" nil nil) query))
+        post   (fn [body] (request :post "/f" U body))]
+    ;; Witnesses first: each rules out one other cause of the invariant's red.
+    (let [[status _ _ _ log] (see (mock/request :get "/boom"))]
+      (is (= [500 [[:error "java.lang.IllegalStateException"] [:info nil]]] [status (mapv #(subvec % 0 2) log)])
+          "witness: the log capture is live and records an ERROR — so 'no ERROR' below is not vacuous"))
+    (is (= (served "GET" "/f" {"a" "A" "b" "x"} nil) (see (get-q "a=%41&b=x")))
+        "witness: a query of the refused rows' shape, every escape whole, is served with every pair — so a 400 below is the escape's")
+    (is (= (served "POST" "/f" {"a" "A" "b" "x"} "") (see (post "a=%41&b=x")))
+        "witness: the same as an urlencoded body is served with every pair — the body params read is the one the client sent")
+    (is (= (served "POST" "/f" {"a" "1" "b" "two words" "c" "é" "d" "" "e" "" "q" "1"} "")
+           (see (with-query (post "a=1&b=two+words&c=%C3%A9&d=&e") "q=1")))
+        "witness: a body the guard read reaches params whole — every pair, a plus as a space, a two-byte escape, an empty value and a bare key; one missing means the guard handed on less than it read")
+    (is (= (served "POST" "/f" {"a" "1" "b" "2"} "") (see (raw :post "/f" U (.getBytes "a=1&b=2" "ISO-8859-1") :length? false)))
+        "witness: a body with no Content-Length is read to its end and handed on whole")
+    ;; Escapes Ring decodes are not this refusal, whatever they decode to (the user's
+    ;; decision, 2026-12-19: bytes that are no text arrive as U+FFFD, as before).
+    (doseq [[label r expected]
+            [["a lone UTF-8 lead byte, in the query" (get-q "a=%C3") (served "GET" "/f" {"a" "\uFFFD"} nil)]
+             ["a lone UTF-8 lead byte, in the body" (post "a=%C3") (served "POST" "/f" {"a" "\uFFFD"} "")]
+             ["bytes that are no UTF-8, and a NUL" (post "a=%FF&b=%00+c") (served "POST" "/f" {"a" "\uFFFD" "b" "\u0000 c"} "")]
+             ["an escaped percent" (get-q "a=%25zz") (served "GET" "/f" {"a" "%zz"} nil)]
+             ["lower-case hex digits" (get-q "a=%e9&b=%4a") (served "GET" "/f" {"a" "\uFFFD" "b" "J"} nil)]
+             ["an ISO-8859-1 body: an escape and a raw byte" (request :post "/f" (str U "; charset=ISO-8859-1") "a=%E9&b=\u00e9&c=1")
+              (served "POST" "/f" {"a" "é" "b" "é" "c" "1"} "")]
+             ;; Ring reads a UTF-16BE body as UTF-16BE text and then %41 as a lone byte of
+             ;; that charset; read as UTF-8 or ISO-8859-1 it would be NULs and a refusal.
+             ["a UTF-16BE body, read in its own charset" (raw :post "/f" (str U "; charset=UTF-16BE") (utf-16be "a=%41&b=x"))
+              (served "POST" "/f" {"a" "\uFFFD" "b" "x"} "")]
+             ["an empty body" (post "") (served "POST" "/f" {} "")]
+             ;; ring-mock builds this, as a host's own tests do: a form type and no body.
+             ["a form type with no body at all" (request :post "/f" U nil) (served "POST" "/f" {} nil)]
+             ["an empty query" (get-q "") (served "GET" "/f" {} nil)]
+             ["a JSON body holding one, read by the route as sent" (request :post "/f" "application/json" "{\"a\":\"%zz\"}")
+              (served "POST" "/f" {} "{\"a\":\"%zz\"}")]
+             ["a text body holding one" (request :post "/f" "text/plain" "a=%zz") (served "POST" "/f" {} "a=%zz")]
+             ["a multipart field holding one: parts are not percent-decoded" (request :post "/m" MP (multipart [["a" "%zz"]]))
+              (served "POST" "/m" {"a" "%zz"} "")]]]
+      (is (= expected (see r))
+          (str label ": served with every pair as Ring decodes it. A 400 means the guard refused what Ring reads"
+               " (the pattern over-matching, or the body read in another charset than Ring's); fewer pairs, or a"
+               " body other than the one sent, means the guard consumed it and did not hand it on")))
+    (doseq [[label r expected]
+            [["a sessionless route" (with-query (request :get "/sl" nil nil) "a=%zz") [200 "sl" [:sl]]]
+             ["a sessionless route's form body" (request :post "/sl" U "a=%zz") [200 "sl" [:sl]]]
+             ["a base asset" (with-query (request :get "/wb/htmx.min.js" nil nil) "a=%zz") [200 [] []]]]]
+      (is (= expected (let [[s b r'] (see r)] [s (if (string? b) b []) r']))
+          (str label ": never reaches params, so never this refusal — a 400 means the guard sits outside the split")))
+    ;; The invariant: Ring would drop the pair, so nothing runs.
+    ;; Beside the measured forms, one just past each edge of the three hex ranges (`/` and
+    ;; `:` around 0-9, `@` and `G` around A-F, a backtick and `g` around a-f), in each of
+    ;; the two digit positions: Ring drops every one, so a class widened by one character,
+    ;; in either position, must red.
+    (doseq [form ["a=%zz&b=x" "b=x&a=%zz" "%zz=1" "b%=1" "a=%" "%" "a=%4" "a=%2" "a=%4g" "a=%u0041" "a=%%41" "a=%41%"
+                  "a=%/1&b=x" "a=%1:&b=x" "a=%@1&b=x" "a=%G1&b=x" "a=%`1&b=x" "a=%1g&b=x"
+                  "a=%1/&b=x" "a=%:1&b=x" "a=%1@&b=x" "a=%1G&b=x" "a=%1`&b=x" "a=%g1&b=x"
+                  ;; A sign, which a hex parser like Integer/parseInt accepts and Ring does not.
+                  "a=%+f&b=x" "a=%-f&b=x"]
+            [where r method path] [["in the query" (get-q form) "GET" "/f"]
+                                   ["in an urlencoded body" (post form) "POST" "/f"]]]
+      (is (= (bare method path) (see r))
+          (str (pr-str form) " " where ": the base's bare 400, no route run, only the access line logged. A 200 with"
+               " fewer pairs than sent means Ring dropped the pair (the guard absent, or blind to this form or"
+               " position); a 500 with an :error entry means the read or the charset threw; HOST or a datum in `seen`"
+               " means the host's renderer; a 413 or 415 means the order moved")))
+    (doseq [[label r method path]
+            [["an ISO-8859-1 body" (request :post "/f" (str U "; charset=ISO-8859-1") "a=%E9&b=%zz") "POST" "/f"]
+             ;; Read as UTF-16BE text, the body holds a `%` and `zz`; read as bytes, NULs.
+             ["a UTF-16BE body" (raw :post "/f" (str U "; charset=UTF-16BE") (utf-16be "a=%zz&b=x")) "POST" "/f"]
+             ["a body with no Content-Length" (raw :post "/f" U (.getBytes "a=%zz" "ISO-8859-1") :length? false) "POST" "/f"]
+             ["a body whose escape lies 52 bytes in" (post (str "b=" (apply str (repeat 50 "x")) "&a=%zz")) "POST" "/f"]
+             ;; Digits that are no ASCII: the query only, since a body here is ISO-8859-1 bytes.
+             ["fullwidth digits in the query" (get-q "a=%４１&b=x") "GET" "/f"]
+             ["a malformed query beside a whole form body" (with-query (post "a=1") "q=%zz") "POST" "/f"]
+             ["a malformed body beside a whole query" (with-query (post "a=%zz&b=x") "q=1") "POST" "/f"]
+             ["a query beside a JSON body" (with-query (request :post "/f" "application/json" "{}") "a=%zz") "POST" "/f"]
+             ["a query beside a declared multipart body" (with-query (request :post "/m" MP (multipart [["a" "1"]])) "a=%zz")
+              "POST" "/m"]]]
+      (is (= (bare method path) (see r))
+          (str label ": the base's bare 400 — a 200 with fewer pairs means Ring dropped what the guard did not see")))
+    ;; Order: the charset's 415 is decided first, and the body limit before the read.
+    (is (= [415 (page 415 (frag 415)) [] ::never (access "POST /f 415 <n>ms")]
+           (see (request :post "/f" (str U "; charset=nope-zz") "a=%zz")))
+        "an unknown charset and a malformed escape: the charset's 415 — a 400 means this guard runs before the 415 and read the body in a charset it could not have")
+    (is (= [415 (page 415 (frag 415)) [] ::never (access "GET /f 415 <n>ms")]
+           (see (with-query (request :get "/f" (str U "; charset=nope-zz") nil) "a=%zz")))
+        "an unknown charset and a malformed query: the charset's 415")
+    (let [long-body (str "a=%zz" (apply str (repeat 100 "x")))]
+      (is (= [413 (str "<!DOCTYPE html>\n<main>HOST" (frag 413) "</main>") [] {:status 413 :wb/limit :body} (access "POST /f 413 <n>ms")]
+             (see (post long-body)))
+          "a body declared past the limit: the host's 413, as before — the limit emptied it before this guard read it")
+      (is (= [413 (page 413 (frag 413)) [] ::never (access "POST /f 413 <n>ms")]
+             (see (raw :post "/f" U (.getBytes long-body "ISO-8859-1") :length? false)))
+          "a body past the limit with no Content-Length: the 413 the limit throws from the guard's read, answered by the outer boundary with only the access line — a 500 or an ERROR means the read swallowed or rewrapped the limit's datum"))))

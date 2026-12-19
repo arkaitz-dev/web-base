@@ -743,3 +743,28 @@
                  [(:status r) (:body r) (taken)]))
             (str path ": called directly, the base's 400 too — the guard covers the whole class, not only what Jetty forwards")))
       (finally (server/stop handle)))))
+
+(deftest through-a-real-jetty-a-malformed-escape-in-the-query-or-an-urlencoded-body-reaches-the-base-and-is-its-400--no-route-runs
+  ;; Jetty 12 refuses a malformed escape in a path segment itself, but not in the query
+  ;; or a body (measured 2026-12-19): those reach Ring, whose parser dropped the pair in
+  ;; silence until 0.32.4. The request id tells the base's 400 from one Jetty wrote.
+  (let [seen   (atom [])
+        echo   (fn [r] (swap! seen conj (:params r)) {:status 200 :body (pr-str (into (sorted-map) (:params r)))})
+        app    (wb/handler {:routes [["/f" {:get echo :post echo}]] :session {:key KEY :cookie-attrs {:secure false}} :csrf false})
+        taken  (fn [] (let [v @seen] (reset! seen []) v))
+        handle (server/start app {:port 0})
+        wire   (fn [path & options]
+                 (let [{:keys [status-line headers body]} (apply raw-exchange (:port handle) path options)]
+                   [status-line (boolean (re-matches id-pattern (get headers "x-request-id" ""))) body (taken)]))
+        form   (fn [body] (str "Content-Type: application/x-www-form-urlencoded\r\nContent-Length: " (count body) "\r\n\r\n" body))]
+    (try
+      (is (= ["HTTP/1.1 200 OK" true "{\"a\" \"A\", \"b\" \"x\"}" [{"a" "A" "b" "x"}]] (wire "/f?a=%41&b=x"))
+          "witness: a query with whole escapes reaches the route with every pair, through Jetty")
+      (is (= ["HTTP/1.1 200 OK" true "{\"a\" \"A\", \"b\" \"x\"}" [{"a" "A" "b" "x"}]]
+             (wire "/f" :method "POST" :extra (form "a=%41&b=x")))
+          "witness: the same as a form body, through Jetty")
+      (is (= ["HTTP/1.1 400 Bad Request" true "400" []] (wire "/f?a=%zz&b=x"))
+          "a malformed escape in the query: the base's 400 with its request id, no route run — a 200 with {\"b\" \"x\"} is Ring's silent drop; a 400 without the id is Jetty's, so the row no longer reaches the base")
+      (is (= ["HTTP/1.1 400 Bad Request" true "400" []] (wire "/f" :method "POST" :extra (form "a=%zz&b=x")))
+          "a malformed escape in a form body: the base's 400, no route run — a 200 with {\"b\" \"x\"} is Ring's silent drop")
+      (finally (server/stop handle)))))

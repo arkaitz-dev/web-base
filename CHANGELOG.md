@@ -13,6 +13,12 @@ the behaviour. Every release is on Clojars as `dev.arkaitz/web-base` and tagged 
   on data the client did not send. Such a request is now the base's 415 page, as its form body
   already was since 0.32.3; the query is refused whole. A declared multipart body with such a
   charset and a query is that bare 415 too, before its parse could answer your page's.
+- **Fixed: a malformed escape in a query string or an urlencoded body lost its pair in
+  silence.** Ring's parser dropped every pair holding a `%` not followed by two hex digits —
+  `%zz`, `%4`, a trailing `%` — in any charset, and ran the route on the rest. Such a request
+  is now the base's 400 page, decided before params and after the charset's 415; the body is
+  read in Ring's charset and handed on whole. Escapes Ring decodes are untouched, including
+  bytes that are no valid text, which still arrive as U+FFFD.
 - A client that hangs up in the middle of an upload, through the base's Jetty, is the 400 and
   the one INFO line any body it does not send is, its temporary files deleted — as it already
   was; now a test says so.

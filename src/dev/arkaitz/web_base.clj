@@ -7,7 +7,7 @@
 
     request-id → security headers → proxy (opt-in) → body limit
     → [/wb/ assets → sessionless routes → host static → ] error boundary → session → subject
-    → charset 415 → params → i18n → declared-length 413 → multipart (declared routes only)
+    → charset 415 → escape 400 → params → i18n → declared-length 413 → multipart (declared routes only)
     → csrf
     → ring-handler
         router, per matched route: error → gate → render → coercion → guard → handler
@@ -724,6 +724,37 @@
         (render {:status 415} request)
         (handler request)))))
 
+(def ^:private malformed-escape
+  "A `%` not followed by two hex digits: the escape Ring's form decoding cannot read."
+  #"%(?![0-9A-Fa-f]{2})")
+
+(defn- refusing-malformed-escapes
+  "`handler`, answering 400 through `render` for a query string or an urlencoded body that
+  holds an escape Ring cannot decode — `%zz`, `%4`, a `%` at the end. Ring's form decoding
+  dropped every such pair without a word and ran the route on what was left (measured
+  2026-12-19, ring-codec 1.3.0: `?a=%zz&b=x` reached it as `{\"b\" \"x\"}`). A token is
+  dropped exactly when it holds such a `%`, and `&` and `=` are no hex digits, so matching
+  the whole string finds exactly the requests that would lose a pair. Bytes that are no
+  valid text in the charset are not this: Ring decodes them to U+FFFD, and they pass.
+
+  The body is read here, in the charset Ring reads it in — the 415 before this has made
+  sure the JVM has it — and handed on whole, as the same bytes, for params to read; it is
+  bounded by the body limit, as Ring's read was, and a read that fails throws what Ring's
+  would have (since 0.32.4)."
+  [handler render]
+  (fn [request]
+    (let [refuse #(render {:status 400} request)
+          query  (:query-string request)]
+      (if (and query (re-find malformed-escape query))
+        (refuse)
+        (if (and (req/urlencoded-form? request) (:body request))
+          (let [body           (.readAllBytes ^java.io.InputStream (:body request))
+                ^String charset (or (req/character-encoding request) "UTF-8")]
+            (if (re-find malformed-escape (String. body charset))
+              (refuse)
+              (handler (assoc request :body (java.io.ByteArrayInputStream. body)))))
+          (handler request))))))
+
 (defn- with-assets
   "Assets first — the base's `/wb/` before any other, so nothing can shadow the base's
   own, then each `:assets` root a plugin or the host named, then the host's sessionless
@@ -1007,6 +1038,8 @@
         (security/wrap-declared-over render-error)
         (cond-> i18n (i18n/wrap i18n))
         params/wrap-params
+        ;; Inside the charset's 415, which makes sure the body's charset can be read here.
+        (refusing-malformed-escapes bare-error)
         ;; Just outside the params it protects, inside the outer error boundary: assets
         ;; and sessionless routes never reach params, so a webhook keeps its own body. No
         ;; locale exists yet, so the page is the base's own, as the boundary's is here.

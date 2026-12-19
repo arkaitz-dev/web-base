@@ -363,8 +363,8 @@ It is the product, so it is written down, outermost first:
 
 ```
 request-id → security headers → proxy (opt-in) → body limit → [assets, sessionless]
-→ error boundary → session → subject → charset 415 → params → i18n → declared-length 413
-→ multipart (declared routes) → csrf
+→ error boundary → session → subject → charset 415 → escape 400 → params → i18n
+→ declared-length 413 → multipart (declared routes) → csrf
 → router: error → gate → render → coercion → handler
 ```
 
@@ -946,6 +946,14 @@ body. A query string under such a charset, whatever the content type, is the sam
 0.32.4): Ring decodes the query in the body's charset, and there it dropped every pair it could
 not decode, without an error, and ran the route on the rest. The query is refused whole, since
 the charset it was sent in is unknown; a request with neither a query nor a form body passes.
+
+A query string or an urlencoded body holding an escape that cannot be read — `%zz`, `%4`, a
+`%` at the end — is the base's own 400 page (since 0.32.4). Ring's parameter parser dropped
+every pair holding one, in any charset, without an error, and ran the route on the rest:
+`?a=%zz&b=x` reached it as `{"b" "x"}`. Bytes that are no valid text in the request's charset
+(`%C3` alone, `%FF` in UTF-8) are not this: they arrive as U+FFFD, as before. The body is read
+in the charset Ring reads it in, bounded by the body limit, and handed on whole; a JSON or
+multipart body, an asset or a `:sessionless` path is never judged.
 
 **Behind a proxy** (since 0.10.0, replacing `:proxy?`, which is refused by name):
 `:security {:proxy-hops n}` says how many proxies you run in front, each APPENDING the

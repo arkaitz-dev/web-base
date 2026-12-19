@@ -5,7 +5,7 @@ changes what a working host sees. A **minor** adds, and may break: when it does,
 opens with **Breaking**, says what a host must change, and the README says "since" beside
 the behaviour. Every release is on Clojars as `dev.arkaitz/web-base` and tagged `vX.Y.Z`.
 
-## 0.32.4 — unreleased
+## 0.32.4 — 2026-12-19
 
 - **Fixed: a query string under a charset the JVM cannot decode lost its pairs in silence.**
   Ring decodes the query in the charset the request's Content-Type names, whatever the type,

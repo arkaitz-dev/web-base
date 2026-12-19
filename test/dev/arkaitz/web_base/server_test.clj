@@ -583,6 +583,73 @@
                "one INFO line naming Jetty's own class, then the access line; no ERROR, no stack, nothing from Jetty"))))
       (finally (server/stop handle)))))
 
+(defn- half-closed-exchange
+  "Writes `head` and `body` by hand, half-closes the output — the client ending its stream
+  where it stopped — and reads the whole answer: `[status-line request-id body]`."
+  [port ^String head ^String body]
+  (with-open [socket (doto (java.net.Socket. "127.0.0.1" (int port)) (.setSoTimeout 8000))]
+    (let [out (.getOutputStream socket)]
+      (.write out (.getBytes (str head body) "ISO-8859-1"))
+      (.flush out)
+      (.shutdownOutput socket)
+      (let [answer (slurp (.getInputStream socket) :encoding "ISO-8859-1")
+            [head* body*] (str/split answer #"\r\n\r\n" 2)]
+        [(first (str/split-lines head*))
+         (second (re-find #"(?im)^X-Request-Id: (\S+)$" head*))
+         body*]))))
+
+(deftest through-a-real-jetty-a-declared-multipart-upload-the-client-breaks-off-inside-a-file-part-is-its-400--one-info-line--the-route-never-runs--and-its-temporary-file-is-deleted
+  ;; DELIBERATE: the request's own `created` atom is captured by redefining the private
+  ;; `request-store` — JVM-global, which this sequential suite allows — because a diff of
+  ;; java.io.tmpdir is shared with every other process and could not show a file was made.
+  (let [ran    (atom [])
+        box    (atom nil)
+        store  @#'wb/request-store
+        app    (wb/handler {:routes  [["/m" {:wb/multipart {:max-file-size 1000}
+                                             :post (fn [_] (swap! ran conj :m) {:status 200 :body "ok"})}]]
+                            :session {:key KEY} :csrf false})
+        part   "--B\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a.txt\"\r\nContent-Type: text/plain\r\n\r\nhello"
+        whole  (str part "\r\n--B--\r\n")
+        head   (fn [n] (str "POST /m HTTP/1.1\r\nHost: localhost\r\nContent-Type: multipart/form-data; boundary=B\r\n"
+                            "Content-Length: " n "\r\nAccept: text/plain\r\nConnection: close\r\n\r\n"))
+        norm   (fn [events] (mapv (fn [[l lvl t m]] [l lvl t (str/replace m #"\d+ms$" "<n>ms")]) events))
+        access (fn [events] (some #(= "dev.arkaitz.web-base.log" (first %)) events))]
+    (with-redefs [wb/request-store (fn [created n] (reset! box created) (store created n))]
+      (let [handle (server/start app {:port 0})]
+        (try
+          ;; Witness: the same route and part, whole, is parsed into one temporary file and
+          ;; served — so the cut below reaches a file part and its 400 is the cut's.
+          (capture-root
+           (fn [captured]
+             (let [[status _ body] (half-closed-exchange (:port handle) (head (count whole)) whole)
+                   events (settled captured access)]
+               (is (= ["HTTP/1.1 200 OK" "ok" [:m] 1 [["dev.arkaitz.web-base.log" "INFO" false "POST /m 200 <n>ms"]]]
+                      [status body @ran (count @@box) (norm events)])
+                   "witness: the whole body reaches the route through one temporary file, only the access line logged"))))
+          (reset! ran []) (reset! box nil)
+          (capture-root
+           (fn [captured]
+             (let [[status rid body] (half-closed-exchange (:port handle) (head 500) part)
+                   events (settled captured access)
+                   files  @@box]
+               (is (= 1 (count files))
+                   (str "witness: the cut came after the parser opened the part's temporary file and the store noted it."
+                        " With none, either the cut fell before the file part (and 'deleted' below proves nothing) or the"
+                        " store made a file it did not note in `created`, which nothing deletes — a leak"))
+               (is (some->> rid (re-matches id-pattern))
+                   "witness: the answer carries the base's request id — so the 400 is the base's, not one Jetty wrote itself")
+               (is (= ["HTTP/1.1 400 Bad Request" "400" []
+                       [["dev.arkaitz.web-base.error" "INFO" false
+                         (str "request body not received: org.eclipse.jetty.server.internal.HttpConnection$HttpEofException → 400 {:request-id "
+                              rid ", :uri /m}")]
+                        ["dev.arkaitz.web-base.log" "INFO" false "POST /m 400 <n>ms"]]
+                       [false]]
+                      [status body @ran (norm events) (mapv #(.exists ^java.io.File %) files)])
+                   (str "the client's 400, one INFO line naming Jetty's class, the access line, no route, the file gone."
+                        " A 500 with an ERROR event means `lost!` no longer marks Jetty's EOF as the client's; a 413 means"
+                        " the body's failure was folded into the parser's refusal; [true] means the file outlived its request")))))
+          (finally (server/stop handle)))))))
+
 (deftest draining-sets-the-500-byte-floor-on-every-connectors-http-factory-not-only-the-first
   ;; The base's configurator runs before a host's, so a connector a host adds is never
   ;; its to see; the connectors ring-jetty-adapter builds — HTTP and, with :ssl-port,

@@ -25,7 +25,7 @@ clinic's appointment book need this, unchanged? If not, it does not belong here.
 
 ```clojure
 ;; deps.edn — from Clojars
-dev.arkaitz/web-base {:mvn/version "0.32.3"}
+dev.arkaitz/web-base {:mvn/version "0.32.4"}
 
 ;; or straight from git, to track a commit
 dev.arkaitz/web-base {:git/url "https://github.com/arkaitz-dev/web-base"
@@ -942,8 +942,10 @@ client's. It is judged exactly as Ring would have read the body: an urlencoded t
 and the charset Ring's reader finds, so a charset it ignores (`charset=@@`) is decoded as
 UTF-8 as before. It is decided before routing, so such a body to a path no route serves is a
 415 too, not a 404. Assets and `:sessionless` paths never reach it; a webhook reads its own
-body. A query string under such a charset is left as Ring leaves it: a pair holding a `%` or
-a `+` is dropped, without an error, and the rest arrive.
+body. A query string under such a charset, whatever the content type, is the same 415 (since
+0.32.4): Ring decodes the query in the body's charset, and there it dropped every pair it could
+not decode, without an error, and ran the route on the rest. The query is refused whole, since
+the charset it was sent in is unknown; a request with neither a query nor a form body passes.
 
 **Behind a proxy** (since 0.10.0, replacing `:proxy?`, which is refused by name):
 `:security {:proxy-hops n}` says how many proxies you run in front, each APPENDING the

@@ -28,7 +28,8 @@
   page knows who asked (since 0.17.0); session sits outside csrf (the token lives
   in the session); params sits outside csrf because the token may arrive as a
   form field; the charset 415 sits just outside params, because params decodes the
-  body in the charset the request names and threw on one the JVM lacks (since 0.32.3);
+  body and the query in the charset the request names, and threw on one the JVM lacks
+  or dropped what it could not decode (since 0.32.3, the query since 0.32.4);
   i18n sits outside csrf so a refused request's error page speaks
   the negotiated language. Error sits outside gate and render inside the
   router: a predicate or a layout may throw, and a refusal is an error datum.
@@ -702,16 +703,24 @@
       (render {:status 400} request))))
 
 (defn- refusing-unknown-charset
-  "`handler`, answering 415 through `render` for an urlencoded body whose charset the JVM
-  cannot decode. Ring's params decode such a body with that charset and threw, which the
-  base answered as its own 500 and logged at ERROR with a stack (measured 2026-12-18,
-  ring-core 1.15.5). The client's fault, now said as one. Judged by Ring's own predicates
-  — `urlencoded-form?`, a body, `character-encoding` — so it refuses exactly what Ring
-  would have decoded, and nothing else."
+  "`handler`, answering 415 through `render` for a request whose charset the JVM cannot
+  decode and that carries an urlencoded body, or any non-empty query string under any
+  content type — what Ring's params decode in that charset. On the body Ring threw, which the base
+  answered as its own 500 and logged at ERROR with a stack (measured 2026-12-18, ring-core
+  1.15.5); on the query it dropped every pair it could not decode and ran the route on
+  what was left (measured 2026-12-19). The client's fault, now said as one. Judged by
+  Ring's own predicates — `urlencoded-form?`, a body, `:query-string`,
+  `character-encoding`. Any non-empty query string is refused whole, even one Ring happens
+  to read or decodes nothing from (`?&`), since the charset it was sent in is unknown. A
+  declared multipart body with such a query is this bare 415 too, before its own parse
+  could answer the host's (since 0.32.4)."
   [handler render]
   (fn [request]
     (let [charset (req/character-encoding request)]
-      (if (and charset (req/urlencoded-form? request) (:body request) (not (decodable-charset? charset)))
+      (if (and charset
+               (or (seq (:query-string request))
+                   (and (req/urlencoded-form? request) (:body request)))
+               (not (decodable-charset? charset)))
         (render {:status 415} request)
         (handler request)))))
 

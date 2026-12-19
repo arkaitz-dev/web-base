@@ -5,6 +5,18 @@ changes what a working host sees. A **minor** adds, and may break: when it does,
 opens with **Breaking**, says what a host must change, and the README says "since" beside
 the behaviour. Every release is on Clojars as `dev.arkaitz/web-base` and tagged `vX.Y.Z`.
 
+## 0.32.4 — unreleased
+
+- **Fixed: a query string under a charset the JVM cannot decode lost its pairs in silence.**
+  Ring decodes the query in the charset the request's Content-Type names, whatever the type,
+  and dropped every pair it could not decode — those holding a `%` or a `+` — so the route ran
+  on data the client did not send. Such a request is now the base's 415 page, as its form body
+  already was since 0.32.3; the query is refused whole. A declared multipart body with such a
+  charset and a query is that bare 415 too, before its parse could answer your page's.
+- A client that hangs up in the middle of an upload, through the base's Jetty, is the 400 and
+  the one INFO line any body it does not send is, its temporary files deleted — as it already
+  was; now a test says so.
+
 ## 0.32.3 — 2026-12-19
 
 - **Fixed: a form in a charset the JVM cannot decode was the base's 500.** Ring's parameter

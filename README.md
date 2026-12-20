@@ -25,7 +25,7 @@ clinic's appointment book need this, unchanged? If not, it does not belong here.
 
 ```clojure
 ;; deps.edn — from Clojars
-dev.arkaitz/web-base {:mvn/version "0.33.0"}
+dev.arkaitz/web-base {:mvn/version "0.34.0"}
 
 ;; or straight from git, to track a commit
 dev.arkaitz/web-base {:git/url "https://github.com/arkaitz-dev/web-base"
@@ -971,8 +971,9 @@ host behind TLS without `:proxy-hops` refuses those from browsers that send no
 ### SVG
 
 SVG files are grouped by the directory they sit in (since 0.33.0), and each group is served
-as one sprite a page draws from with a `<use>`. Where a file sits decides two things at
-once: the keyword a page names it by, and the rules it is held to.
+as one file a page draws from — a group of icons with a `<use>`, any other group with an
+`<img>` (since 0.34.0). Where a file sits decides three things at once: the keyword a page
+names it by, the rules it is held to, and the element that draws it.
 
 **Where they go.** Under `svg/` of a root the base serves, and nowhere else:
 
@@ -1006,15 +1007,23 @@ every other group holds drawings with colours of their own:
 
 | | under `svg/icons/…` | anywhere else under `svg/` |
 |---|---|---|
-| Colour | the text's, `currentColor`: an icon takes whatever colour the text around it has, in light and dark alike, so it meets the text's contrast | its own, as drawn |
+| Colour | the text's, `currentColor`: an icon takes whatever colour the text around it has, in light and dark alike, so it meets the text's contrast | its own, as drawn; a `currentColor` in it is black, since an image takes no colour from the page |
 | What it may say about paint | only `currentColor` and `none`; any other colour refuses the start, naming the file and the attribute | any colour, gradients, patterns |
 | A file that sets no fill | fills in `currentColor` | fills black, as any SVG |
 | Elements | shapes (`path`, `circle`, `ellipse`, `rect`, `line`, `polyline`, `polygon`) and `g` | those, plus `defs`, gradients, `clipPath`, `mask`, `pattern` and a `<use>` of its own ids |
+| Drawn with | `<svg><use href=…></svg>`, inline in the page, so it can take the text's colour | `<img src=…>`, an image of its own, so its gradients, clips, masks and patterns resolve inside it |
+| Served as | a sprite of `<symbol>`s | a stack of `<view>`s, the drawings corner to corner down a diagonal |
 | Meant for | glyphs drawn like letters: buttons, menus, statuses | flags, logos in colour, illustrations |
 
 So moving a file across that line changes its keyword — every page that names it must
-change too — and the rules it must pass: a flag moved under `icons/` is refused for its
-colours, and an icon moved out of it is drawn black unless it says otherwise.
+change too — the rules it must pass and the element that draws it: a flag moved under
+`icons/` is refused for its colours, and an icon moved out of it is drawn black unless it
+says otherwise, by an `<img>` that can no longer take the text's colour.
+
+Why two elements: a `<use>` of a drawing in another file draws no gradient or pattern in
+WebKit and ignores its clips and masks there (measured 2026-12-20; Chromium draws them), so
+0.33.0's coloured groups lost them in Safari. An `<img>` of a `<view>` draws all of it in
+both, one request for every drawing of the group, and an icon needs none of it.
 
 **What every file is checked for**, when the handler is built — a file that does not pass
 refuses the start, naming the file and why. It is parsed with no DTD and no external
@@ -1026,26 +1035,42 @@ turn, so no file can multiply its own size. Its ids are rewritten `<name>--<id>`
 reference to them, so two drawings in one sprite never collide. A `title`, `desc`,
 `metadata`, comments, `class`, `role`, `data-*`, `aria-*` and whatever an editor writes in a
 namespace of its own (`inkscape:`, `sodipodi:`) are dropped:
-what a drawing means is said by the page that shows it. Each symbol is one line.
+what a drawing means is said by the page that shows it. Its `viewBox` — or the `width` and
+`height` it is made from — is four numbers below a billion with nine decimals at most, and a
+width and height above zero. A drawing of colours loses its `overflow`, so it never paints
+outside its own view, and its `preserveAspectRatio` goes on its view, where it decides how the
+drawing fills an image of another shape. Each drawing is one line.
 
-**Drawing one in a page.** `wb/svg-href` answers what a `<use>` points to — the group's
-sprite and the drawing's id, `/wb/svg/icons.lucide.svg#menu` — and refuses, naming it, a
-keyword that is not `:<group>/<name>`, a group that is not served and a name its group does
-not draw. The outer `<svg>` gives the size; the drawing's own `viewBox` scales into it:
+**Drawing one in a page.** `wb/svg-href` answers the group's file and the drawing's name,
+`/wb/svg/icons.lucide.svg#menu` — what a `<use>` points to for an icon, and what an `<img>`
+shows for any other drawing — and refuses, naming it, a keyword that is not
+`:<group>/<name>`, a group that is not served and a name its group does not draw. The element
+gives the size; the drawing's own `viewBox` scales into it:
 
 ```clojure
 ;; An icon: the text's colour, hidden from screen readers when a label beside it says the same.
 [:svg {:width 24 :height 24 :aria-hidden "true"}
  [:use {:href (wb/svg-href request :icons.lucide/menu)}]]
 
-;; A drawing with colours of its own that means something: give it a name.
-[:svg {:width 30 :height 20 :role "img" :aria-label "Spain"}
- [:use {:href (wb/svg-href request :flags/es)}]]
+;; A drawing with colours of its own that means something: its alt is its name.
+[:img {:src (wb/svg-href request :flags/es) :width 30 :height 20 :alt "Spain"}]
+
+;; One that only decorates: an empty alt.
+[:img {:src (wb/svg-href request :scenes/sunrise) :width 48 :height 32 :alt ""}]
 ```
 
-A subtle edge to set a coloured drawing off from what is around it is the page's to add, in
-CSS on the outer `<svg>`: `border: 1px solid` in a colour of your palette. An icon needs
-none. A kit may wrap all of this in components of its own.
+Give an `<img>` both a width and a height, in its drawing's proportion. An image of another
+shape shows the drawing whole, where its `preserveAspectRatio` puts it — centred unless it
+says otherwise, stretched under `none`, cropped to cover under `slice` — with nothing around
+it: the drawings sit corner to corner, so no other is ever beside the one framed. A group of
+colours may span at most ten million units corner to corner — the sum of its drawings'
+viewBoxes, across or down — since past that an engine draws a small drawing beside a huge one
+blank; one that spans more refuses the start, naming the group. An image given only a width is sized differently by
+each engine: Chromium takes the drawing's proportion, WebKit the whole file's, and shows the
+drawing placed in that. A `<use>` of a drawing of colours draws nothing, and neither does an
+`<img>` of an icon: each group answers to its own element. A subtle edge to set a coloured drawing off from what
+is around it is the page's to add, in CSS on the `<img>`: `border: 1px solid` in a colour of
+your palette. An icon needs none. A kit may wrap all of this in components of its own.
 
 **In development and in a release.** In development and in tests each group's sprite is
 built when the handler is, from every file of the group, and served at `/wb/svg/<group>.svg`,

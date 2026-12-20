@@ -1254,11 +1254,12 @@
   (get (:wb/files request) logical logical))
 
 (defn svg-href
-  "`(svg-href request :icons.lucide/menu)` → the reference a `<use>` draws that SVG by:
-  its group's sprite — `/wb/svg/icons.lucide.svg`, under its fingerprint in a release —
-  and `#` its name (since 0.33.0). The keyword's namespace is the group, the directory
-  under `svg/` with dots for slashes; its name, the file's. Refused, naming it, when no
-  such group or drawing is served: a page would draw nothing."
+  "`(svg-href request :icons.lucide/menu)` → where that SVG is drawn from: its group's file —
+  `/wb/svg/icons.lucide.svg`, under its fingerprint in a release — and `#` its name (since
+  0.33.0). A group under `icons` is a sprite of symbols, drawn by a `<use href>`; any other
+  group a stack of views, drawn by an `<img src>` (since 0.34.0). The keyword's namespace is
+  the group, the directory under `svg/` with dots for slashes; its name, the file's. Refused,
+  naming it, when no such group or drawing is served: a page would draw nothing."
   [request k]
   (when-not (and (keyword? k) (namespace k))
     (throw (ex-info (str "web-base: an SVG is named :<group>/<name>, not " (pr-str k)) {:wb/svg k})))

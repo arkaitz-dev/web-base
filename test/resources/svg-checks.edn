@@ -1,0 +1,34 @@
+;; What test/browser/svg-check.mjs saw of the SVG groups svg.clj writes, engine by engine, against
+;; `clojure -M:svg-probe`. svg_checks_test holds that every check the script declares passed and that
+;; the files below are the bytes they ran against, so a change to any reds until they run again.
+{:checked "2026-12-20"
+ :files {"svg.clj" "f7c1977476db301e4aa55931e145838ac860fd696e92e35e4840d23b2f39af8a"
+         "svg-check.mjs" "0b7341d547533468121f52b50bda6c8b811418643875cd5ec80177b12f2ac866"
+         "svg_probe.clj" "7acd1be2f7631c9e07f2ab82afa0d192d2827faba3d9732dfd3b33c757dd6b62"}
+ :runs [
+  {:engine "chromium" :version "145.0.7632.6"
+   :checks {"every image of the group loaded, under the base's CSP, with no page error" true
+            "one request for the whole group, however many of its drawings the page shows" true
+            "a gradient: red at its start, blue at its end, between them both, and no neighbour at its edges" true
+            "the same view at another size draws the same drawing, scaled" true
+            "a clip under a viewBox whose origin is not zero: its left half painted, its right half not" true
+            "a mask: its top half painted, its bottom half not" true
+            "a pattern: its tile repeated, painted where the tile paints and not between" true
+            "an image wider than its drawing shows nothing of the stack beside it, only its drawing in the middle" true
+            "an image square around a tall drawing shows nothing of the stack beside it" true
+            "an image given only a width draws its drawing and nothing of the stack, whatever height the engine gives it" true
+            "a drawing that asks to be stretched fills an image of another shape, its halves where it puts them" true
+            "an icon drawn by a <use> still paints in the text's colour" true}}
+  {:engine "webkit" :version "26.0"
+   :checks {"every image of the group loaded, under the base's CSP, with no page error" true
+            "one request for the whole group, however many of its drawings the page shows" true
+            "a gradient: red at its start, blue at its end, between them both, and no neighbour at its edges" true
+            "the same view at another size draws the same drawing, scaled" true
+            "a clip under a viewBox whose origin is not zero: its left half painted, its right half not" true
+            "a mask: its top half painted, its bottom half not" true
+            "a pattern: its tile repeated, painted where the tile paints and not between" true
+            "an image wider than its drawing shows nothing of the stack beside it, only its drawing in the middle" true
+            "an image square around a tall drawing shows nothing of the stack beside it" true
+            "an image given only a width draws its drawing and nothing of the stack, whatever height the engine gives it" true
+            "a drawing that asks to be stretched fills an image of another shape, its halves where it puts them" true
+            "an icon drawn by a <use> still paints in the text's colour" true}}]}

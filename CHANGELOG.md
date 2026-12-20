@@ -5,6 +5,32 @@ changes what a working host sees. A **minor** adds, and may break: when it does,
 opens with **Breaking**, says what a host must change, and the README says "since" beside
 the behaviour. Every release is on Clojars as `dev.arkaitz/web-base` and tagged `vX.Y.Z`.
 
+## 0.34.0 — unreleased
+
+- **Breaking: a group of colours is drawn with an `<img>`, no longer a `<use>`.** Every group
+  outside `svg/icons/` is now served as a stack of views — each drawing an `<svg>` of its own,
+  corner to corner down a diagonal, framed by a `<view>` its name — and `wb/svg-href` answers, as
+  before, `/wb/svg/<group>.svg#<name>`: put it in an `<img src>`. A `<use>` of it draws
+  nothing. Icons are unchanged. **In your app:** every `[:svg [:use {:href (wb/svg-href r
+  :flags/es)}]]` of a group outside `icons` becomes `[:img {:src (wb/svg-href r :flags/es)
+  :alt …}]`, with the `aria-label` as its `alt` and `""` when it only decorates, and both a
+  `:width` and a `:height` in the drawing's proportion. CSS `fill` or `color` no longer reaches
+  the drawing, and a `currentColor` in one is black.
+- **Fixed: 0.33.0's drawings of colours lost their gradients, patterns, clips and masks in
+  Safari.** WebKit resolves none of a symbol's own ids through a `<use>` of another file:
+  gradients and patterns painted nothing and clips and masks were ignored, the shape drawn
+  whole. Chromium drew them, and so did the measurement that chose `<use>`, whose page also
+  carried the symbols inline. An `<img>` of a view draws them in both, measured.
+- A `viewBox` must be four numbers below a billion, of nine decimals at most, with a width and
+  a height above zero — a drawing's place in the stack is computed from it — and a drawing of
+  colours loses its `overflow`, and its `preserveAspectRatio` is carried by its view, which is
+  where an image of another shape reads it. A viewBox out of those bounds — an exponent of
+  more than four digits among them — refuses the start, naming the file. A viewBox is written back as its
+  four numbers in their plainest spelling (`1.` or `1e1` is a number here and may not be one to
+  an engine). A group of colours spanning more than ten million units corner to corner refuses
+  the start, naming the group: past that, measured, an engine draws a small drawing beside a
+  huge one blank.
+
 ## 0.33.0 — 2026-12-20
 
 - **SVG by directory.** Every file under `svg/` of a served root is a drawing named

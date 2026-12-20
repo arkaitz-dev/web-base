@@ -118,6 +118,17 @@
    ["no viewBox"           "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"100%\" height=\"10\"><path d=\"M0 0\"/></svg>"
                            "has neither a viewBox nor a numeric width and height to make one from"]
    ["nothing drawn"        (doc "<title>t</title>")                           "draws nothing"]
+   ["a viewBox zero wide"  (str "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 0 10\">" path "</svg>") "has a viewBox that is not four numbers below a billion"]
+   ["a viewBox below zero" (str "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 10 -1\">" path "</svg>") "has a viewBox that is not four numbers below a billion"]
+   ["a viewBox of three"   (str "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 10\">" path "</svg>") "has a viewBox that is not four numbers below a billion"]
+   ["a viewBox of words"   (str "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 ten 10\">" path "</svg>") "has a viewBox that is not four numbers below a billion"]
+   ["a viewBox of a billion" (str "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 1e9 1\">" path "</svg>") "has a viewBox that is not four numbers below a billion"]
+   ["an origin of a billion" (str "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"-1e9 0 1 1\">" path "</svg>") "has a viewBox that is not four numbers below a billion"]
+   ["a viewBox of five"    (str "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 10 10 5\">" path "</svg>") "has a viewBox that is not four numbers below a billion"]
+   ["a viewBox with a unit" (str "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 10px 10\">" path "</svg>") "has a viewBox that is not four numbers below a billion"]
+   ["an exponent past an int" (str "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 1e99999999999 1\">" path "</svg>") "has a viewBox that is not four numbers below a billion"]
+   ["a negative exponent past an int" (str "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 1e-99999999999 1\">" path "</svg>") "has a viewBox that is not four numbers below a billion"]
+   ["a viewBox of ten decimals" (str "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 1.0000000001 1\">" path "</svg>") "has a viewBox that is not four numbers below a billion, of nine decimals at most"]
    ["an element after it"  (str (doc path) "<script/>")                      "is not well-formed XML"]
    ["not well-formed"      (doc "<path d=\"M0 0\">")                          "is not well-formed XML"]
    ["too deep"             (doc (apply str (repeat 32 "<g>")) path (apply str (repeat 32 "</g>"))) "nests deeper than 32 elements"]])
@@ -163,18 +174,25 @@
 (deftest a-file-that-is-not-drawing-is-refused-naming-the-file-and-the-cause
   (testing "witnesses: the file every row changes is admitted in both kinds of group, and so are the limits"
     (is (not= ::admitted (refusal #(sym "flags" "<svg"))) "witness: the reader refuses at all")
-    (is (str/starts-with? (sym "flags" (doc path)) "<symbol") "the plain file is admitted in a group of colours")
+    (is (str/starts-with? (sym "flags" (doc path)) "<svg") "the plain file is admitted in a group of colours")
     (is (str/starts-with? (sym "icons" (doc path)) "<symbol") "and in a group of icons")
-    (is (str/starts-with? (sym "flags" (doc (apply str (repeat 31 "<g>")) path (apply str (repeat 31 "</g>")))) "<symbol")
+    (is (str/starts-with? (sym "flags" (doc (apply str (repeat 31 "<g>")) path (apply str (repeat 31 "</g>")))) "<svg")
         "a drawing 32 elements deep is admitted")
     (let [base (doc path)
           pad  (- svg/max-file-bytes (count (.getBytes ^String base "UTF-8")) (count "<!---->"))
           exact (str "<!--" (apply str (repeat pad "x")) "-->" base)]
       (is (= svg/max-file-bytes (count (.getBytes ^String exact "UTF-8"))) "witness: the padded file is exactly the limit")
-      (is (str/starts-with? (sym "flags" exact) "<symbol") "a file of exactly the limit is admitted")
+      (is (str/starts-with? (sym "flags" exact) "<svg") "a file of exactly the limit is admitted")
       (is (= "web-base svg: W is 1048577 bytes, more than the 1048576 a file may be" (refusal #(sym "flags" (str " " exact))))
           "and one byte more is refused"))
-    (is (str/starts-with? (sym "flags" (doc "<defs><linearGradient id=\"a\"><stop offset=\"0\" stop-color=\"#f00\"/></linearGradient></defs><path d=\"M0 0\" fill=\"url(#a)\"/>")) "<symbol")
+    (doseq [vb ["0,0,1e2,.5" "0 0 1e-0002 1E0008" "-1 -2 999999999 1" "0 0 1.000000001 1" " 0  0\t3 2 "]]
+      (is (str/starts-with? (sym "flags" (str "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"" vb "\">" path "</svg>")) "<svg")
+          (str "viewBox " (pr-str vb) ", commas, exponents, a sign, nine decimals and just under a billion, is admitted")))
+    (is (= ["<svg viewBox=\"0 0 1 1\"><path d=\"M0 0h1\"/></svg>" "<symbol fill=\"currentColor\" id=\"n\" viewBox=\"-5 0.5 100 2\"><path d=\"M0 0h1\"/></symbol>"]
+           [(sym "flags" (str "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"-0 0e-9 1. 1.e0\">" path "</svg>"))
+            (sym "icons" (str "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\" -5.0,+.50 1E2\t2.000 \">" path "</svg>"))])
+        "a viewBox is written back in the plainest spelling of its numbers, which every engine reads, in either kind of group")
+    (is (str/starts-with? (sym "flags" (doc "<defs><linearGradient id=\"a\"><stop offset=\"0\" stop-color=\"#f00\"/></linearGradient></defs><path d=\"M0 0\" fill=\"url(#a)\"/>")) "<svg")
         "a group of colours admits a gradient by an id of its own"))
   (doseq [[label xml cause] refused-everywhere
           group ["flags" "icons.lucide"]]
@@ -207,15 +225,15 @@
 (deftest ids-are-rewritten-with-every-reference-notes-are-dropped-and-a-symbol-is-one-line
   (is (every? #(str/includes? colours-file %) ["id=\"g\"" "url(#g)" "url( #c )" "href=\"#r\"" "xlink:href=\"#r\"" "&#10;" "&#13;" "&#9;"])
       "witness: the file has an id of each kind and every form of reference, and a line feed, a return and a tab in a value")
-  (is (= (str "<symbol id=\"n\" viewBox=\"0 0 24 24\">"
+  (is (= (str "<svg viewBox=\"0 0 24 24\">"
               "<defs><linearGradient id=\"n--g\"><stop offset=\"0\" stop-color=\"#f00\"/></linearGradient>"
               "<clipPath id=\"n--c\"><rect height=\"5\" width=\"5\"/></clipPath><rect height=\"1\" id=\"n--r\" width=\"1\"/></defs>"
               "<rect clip-path=\"url(#n--c)\" fill=\"url(#n--g)\" height=\"24\" width=\"24\"/>"
               "<use href=\"#n--r\"/><use fill=\"currentColor\" href=\"#n--r\"/>"
               "<path d=\"M0 0 L1 1 L2 2 Z\" fill=\"#a&amp;&lt;&gt;\"/>"
-              "</symbol>")
+              "</svg>")
          (sym "flags" colours-file))
-      "every id is n--id, every reference follows it, the notes, the class, data and other namespaces are gone, attributes sorted and escaped, the value's line feed, return and tab each a space")
+      "a drawing of colours is an <svg> of its own, named by the view its sprite gives it; every id is n--id, every reference follows it, the notes, the class, data and other namespaces are gone, attributes sorted and escaped, the value's line feed, return and tab each a space")
   (let [m (svg/symbol-of "W" "flags" "m" (.getBytes ^String colours-file "UTF-8"))]
     (is (every? #(str/includes? m %) ["id=\"m--g\"" "url(#m--g)" "href=\"#m--r\""]) "another name, another prefix"))
   (is (= (str "<symbol fill=\"none\" id=\"x\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\""
@@ -229,7 +247,7 @@
       "a Lucide file as Lucide ships it: its root's paint is the symbol's")
   (is (= "<symbol fill=\"currentColor\" id=\"n\" viewBox=\"0 0 10 10\"><path d=\"M0 0h1\"/></symbol>" (sym "icons" (doc path)))
       "an icon that names no fill fills in the text's colour, not SVG's black")
-  (is (= "<symbol id=\"n\" viewBox=\"0 0 10 10\"><path d=\"M0 0h1\"/></symbol>" (sym "flags" (doc path)))
+  (is (= "<svg viewBox=\"0 0 10 10\"><path d=\"M0 0h1\"/></svg>" (sym "flags" (doc path)))
       "while a drawing of colours keeps SVG's own default"))
 
 (def ^:private lucide-root
@@ -273,24 +291,75 @@
     (is (= (str "<symbol fill=\"none\" id=\"" name "\"" lucide-root shapes "</symbol>")
            (svg/symbol-of "W" "icons.lucide" name (.readAllBytes (io/input-stream file))))
         (str name ": the Lucide icon is admitted as an icon, its root's paint kept and its shapes as they are")))
-  (is (= (str "<symbol fill-rule=\"evenodd\" id=\"n\" overflow=\"visible\" preserveAspectRatio=\"xMidYMid\" viewBox=\"0 0 30 20\">"
+  (is (= (str "<svg fill-rule=\"evenodd\" preserveAspectRatio=\"xMidYMid\" viewBox=\"0 0 30 20\">"
               "<defs><radialGradient cx=\"5\" cy=\"5\" gradientUnits=\"userSpaceOnUse\" id=\"n--r\" r=\"5\"><stop offset=\"1\" stop-color=\"#00f\" stop-opacity=\".5\"/></radialGradient>"
               "<pattern height=\"2\" id=\"n--p\" patternUnits=\"userSpaceOnUse\" width=\"2\"><rect fill=\"#000\" height=\"1\" width=\"1\"/></pattern>"
               "<mask id=\"n--m\"><rect fill=\"#fff\" height=\"20\" width=\"30\"/></mask></defs>"
               "<g mask=\"url(#n--m)\" transform=\"translate(1 1)\">"
               "<circle cx=\"5\" cy=\"5\" fill=\"url(#n--r)\" r=\"4\"/><ellipse cx=\"15\" cy=\"5\" fill-opacity=\".8\" rx=\"3\" ry=\"2\"/>"
               "<line stroke=\"#c60b1e\" x1=\"0\" x2=\"30\" y1=\"10\" y2=\"10\"/><polyline fill=\"none\" points=\"0,0 1,1\" stroke=\"#000\"/>"
-              "<polygon clip-path=\"none\" fill=\"url(#n--p)\" points=\"0,0 2,0 1,2\"/></g></symbol>")
+              "<polygon clip-path=\"none\" fill=\"url(#n--p)\" points=\"0,0 2,0 1,2\"/></g></svg>")
          (sym "flags" rich-file))
-      "an editor's drawing of colours is admitted whole: its notes and what it means dropped, its root's paint kept")
-  (is (str/starts-with? (sym "flags" (doc "<defs><g id=\"a\">" path "</g></defs><use href=\"#a\"/><use href=\"#a\"/>")) "<symbol")
+      "an editor's drawing of colours is admitted whole: its notes and what it means dropped, its root's paint kept, its overflow dropped so it never paints past its view")
+  (is (str/starts-with? (sym "flags" (doc "<defs><g id=\"a\">" path "</g></defs><use href=\"#a\"/><use href=\"#a\"/>")) "<svg")
       "a <use> of what repeats nothing is admitted, as often as a drawing wants")
   (is (str/starts-with? (sym "flags" (doc "<defs><linearGradient id=\"g\"/><mask id=\"m\"><rect width=\"1\" height=\"1\" fill=\"url(#g)\"/></mask></defs>"
-                                         "<rect width=\"1\" height=\"1\" mask=\"url(#m)\"/>")) "<symbol")
+                                         "<rect width=\"1\" height=\"1\" mask=\"url(#m)\"/>")) "<svg")
       "and a mask painted with a gradient, which holds nothing to repeat")
-  (is (= "<symbol clip-rule=\"evenodd\" fill-rule=\"evenodd\" id=\"n\" viewBox=\"0 0 10 10\"><path d=\"M0 0h1\"/></symbol>"
+  (is (= "<svg clip-rule=\"evenodd\" fill-rule=\"evenodd\" viewBox=\"0 0 10 10\"><path d=\"M0 0h1\"/></svg>"
          (sym "flags" "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 10 10\" fill-rule=\"evenodd\" clip-rule=\"evenodd\"><path d=\"M0 0h1\"/></svg>"))
       "a root's clip-rule is its symbol's, as its fill-rule"))
+
+;; --- a group of colours is a stack of views -------------------------------------------
+
+(deftest a-group-of-colours-is-a-stack-of-views-one-unit-apart-each-framing-its-drawing
+  (let [drawn #(svg/symbol-of "W" "scenes" %1 (.getBytes ^String %2 "UTF-8"))
+        group {:symbols {"c" (drawn "c" "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"2.5\" height=\"4\" preserveAspectRatio=\"none\"><rect width=\"1\" height=\"1\" fill=\"#00f\"/></svg>")
+                         "a" (drawn "a" "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 3 2\"><rect width=\"3\" height=\"2\" fill=\"#f00\"/></svg>")
+                         "b" (drawn "b" (str "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"-5 -5 10 10\" overflow=\"visible\">"
+                                             "<defs><linearGradient id=\"g\"><stop offset=\"0\" stop-color=\"#0f0\"/></linearGradient></defs>"
+                                             "<circle r=\"5\" fill=\"url(#g)\"/></svg>"))}
+               :licenses ["CC0\n<view id=\"ghost\" viewBox=\"0 0 1 1\"/>"]}
+        a "<svg viewBox=\"0 0 3 2\"><rect fill=\"#f00\" height=\"2\" width=\"3\"/></svg>"
+        stack (svg/sprite group)]
+    (is (= a (get-in group [:symbols "a"])) "witness: a drawing of colours is an <svg> of its own, with no name and no place yet")
+    (is (= (str "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 17.5 18\">\n"
+                "<!-- CC0\n<view id=\"ghost\" viewBox=\"0 0 1 1\"/> -->\n"
+                "<view id=\"a\" viewBox=\"0 0 3 2\"/><svg height=\"2\" width=\"3\" x=\"0\" y=\"0\" viewBox=\"0 0 3 2\"><rect fill=\"#f00\" height=\"2\" width=\"3\"/></svg>\n"
+                "<view id=\"b\" viewBox=\"4 3 10 10\"/><svg height=\"10\" width=\"10\" x=\"4\" y=\"3\" viewBox=\"-5 -5 10 10\">"
+                "<defs><linearGradient id=\"b--g\"><stop offset=\"0\" stop-color=\"#0f0\"/></linearGradient></defs><circle fill=\"url(#b--g)\" r=\"5\"/></svg>\n"
+                "<view id=\"c\" preserveAspectRatio=\"none\" viewBox=\"15 14 2.5 4\"/><svg height=\"4\" width=\"2.5\" x=\"15\" y=\"14\" preserveAspectRatio=\"none\" viewBox=\"0 0 2.5 4\"><rect fill=\"#00f\" height=\"1\" width=\"1\"/></svg>\n"
+                "</svg>\n")
+           stack)
+        (str "in name order, each drawing where the ones before it end plus one, across and down, as wide and tall as its viewBox, "
+             "its own viewBox kept whatever its origin; its view frames exactly that place and carries its fit; the whole as wide "
+             "and as tall as the diagonal"))
+    (is (well-formed? stack) "and it is XML, as a browser must read it")
+    (is (= #{"a" "b" "c"} (svg/names-in stack)) "its names read back from its views, never from a line of its licence")
+    (is (= (str "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 6.5 7\">\n<!-- CC0\n<view id=\"ghost\" viewBox=\"0 0 1 1\"/> -->\n"
+                "<view id=\"a\" viewBox=\"0 0 3 2\"/><svg height=\"2\" width=\"3\" x=\"0\" y=\"0\" viewBox=\"0 0 3 2\"><rect fill=\"#f00\" height=\"2\" width=\"3\"/></svg>\n"
+                "<view id=\"c\" preserveAspectRatio=\"none\" viewBox=\"4 3 2.5 4\"/><svg height=\"4\" width=\"2.5\" x=\"4\" y=\"3\" preserveAspectRatio=\"none\" viewBox=\"0 0 2.5 4\"><rect fill=\"#00f\" height=\"1\" width=\"1\"/></svg>\n"
+                "</svg>\n")
+           (svg/sprite group #{"a" "c"}))
+        "a cut stacks only what it keeps, closing the gap the drawing left out leaves")
+    (is (= #{"a" "c"} (svg/names-in (svg/sprite group #{"a" "c"}))) "and reads back as what it kept")
+    (is (= "<svg xmlns=\"http://www.w3.org/2000/svg\">\n<!-- CC0\n<view id=\"ghost\" viewBox=\"0 0 1 1\"/> -->\n</svg>\n" (svg/sprite group #{})) "a cut of nothing is an empty sprite")
+    (is (= #{} (svg/names-in (svg/sprite group #{}))) "whose licence names nothing it draws")
+    (is (= #{"n"} (svg/names-in (svg/sprite {:symbols {"n" (sym "icons" (doc path))}}))) "a group of icons still reads back from its symbols"))
+  (let [flag #(str "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 " %1 " " %2 "\">" path "</svg>")
+        span (fn [w] (dir-root {"svgfx-w/svg/flags/big.svg" (flag w 1) "svgfx-w/svg/flags/dot.svg" (flag 1 1)
+                                "svgfx-w/svg/icons/x/big.svg" (flag 99999999 1) "svgfx-w/svg/icons/x/dot.svg" (flag 1 1)}))]
+    (with-loader [(span 9999998)]
+      (fn [] (is (= #{"big" "dot"} (set (keys (:symbols (get (svg/groups [{:root "svgfx-w"}]) "flags")))))
+                 "a stack spanning 9999998 + 1 + 1 = 10000000 units, the most an engine was measured to draw exactly within with margin, is admitted; a group of icons is no stack and spans nothing")))
+    (with-loader [(span 9999999)]
+      (fn [] (is (= "web-base svg: group flags spans 10000001 units corner to corner, more than the 10000000 an engine draws a drawing exactly within: give its largest drawings a smaller viewBox"
+                    (refusal #(svg/groups [{:root "svgfx-w"}])))
+                 "one unit more is refused, naming the group: past it a small drawing beside a huge one is drawn blank, with no error")))
+    (with-loader [(dir-root {"svgfx-t/svg/flags/big.svg" (flag 1 9999999) "svgfx-t/svg/flags/dot.svg" (flag 1 1)})]
+      (fn [] (is (= "web-base svg: group flags spans 10000001 units corner to corner, more than the 10000000 an engine draws a drawing exactly within: give its largest drawings a smaller viewBox"
+                    (refusal #(svg/groups [{:root "svgfx-t"}])))
+                 "and so is a stack that spans down rather than across")))))
 
 ;; --- groups across roots -----------------------------------------------------------------
 
@@ -540,7 +609,9 @@
 ;; out by hand: never assets/fingerprint, assets/integrity or svg/sprite.
 (def ^:private lucide-cut (str cut-head (lucide-symbol "info") (lucide-symbol "menu") (lucide-symbol "x") "</svg>\n"))
 (def ^:private flags-cut
-  "<svg xmlns=\"http://www.w3.org/2000/svg\">\n<symbol id=\"es\" viewBox=\"0 0 10 10\"><rect fill=\"#c60b1e\" height=\"5\" width=\"10\"/></symbol>\n</svg>\n")
+  (str "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 10 10\">\n"
+       "<view id=\"es\" viewBox=\"0 0 10 10\"/><svg height=\"10\" width=\"10\" x=\"0\" y=\"0\" viewBox=\"0 0 10 10\"><rect fill=\"#c60b1e\" height=\"5\" width=\"10\"/></svg>\n"
+       "</svg>\n"))
 
 (def ^:private svg-dir "dev/arkaitz/web_base/public/svg/")
 
@@ -551,14 +622,14 @@
         out (:out fx)
         written (listing out)]
     (is (nil? (io/resource "svgfx-o/svg/icons/lucide/menu.svg")) "witness: the fixture is on no class loader of the test's")
-    (is (= {"/wb/svg/flags.svg"        {:path "/wb/svg/flags.bcbee146.svg" :integrity "sha256-vL7hRnIC9mdt5XBhVcBvU7SWbsImM375AfPb1fmqEXc="}
+    (is (= {"/wb/svg/flags.svg"        {:path "/wb/svg/flags.8956cbf0.svg" :integrity "sha256-iVbL8KKIhorOGAW0XxySOcxcwKbQXAHyT6fQD4Uriy8="}
             "/wb/svg/icons.lucide.svg" {:path "/wb/svg/icons.lucide.289cc3ec.svg" :integrity "sha256-KJzD7CILpowdhf8yutkiB9pGtvXc/CRxhj/sMcTTCwU="}}
            (:files result))
         "the manifest names each kept group's sprite at its logical path, by shasum's fingerprint and openssl's integrity")
-    (is (= [lucide-cut flags-cut] [(slurp (io/file out svg-dir "icons.lucide.289cc3ec.svg")) (slurp (io/file out svg-dir "flags.bcbee146.svg"))])
+    (is (= [lucide-cut flags-cut] [(slurp (io/file out svg-dir "icons.lucide.289cc3ec.svg")) (slurp (io/file out svg-dir "flags.8956cbf0.svg"))])
         "each sprite holds only what was kept — star cut — with the directory's icons and the jar's in one, and its licence")
     (is (= (into #{"m.edn"} (map #(str svg-dir %) ["icons.lucide.289cc3ec.svg" "icons.lucide.289cc3ec.svg.gz" "icons.lucide.289cc3ec.svg.br"
-                                                    "flags.bcbee146.svg" "flags.bcbee146.svg.gz" "flags.bcbee146.svg.br"]))
+                                                    "flags.8956cbf0.svg" "flags.8956cbf0.svg.gz" "flags.8956cbf0.svg.br"]))
            (set (remove #(re-find #"/base-[0-9a-f]{8}\.(css|js)$" %) written)))
         "written under the base's root and nowhere else: no sprite of a group nothing kept, nothing under a host's root")
     (is (= 2 (count (filter #(re-find #"/base-[0-9a-f]{8}\.(css|js)$" %) written))) "witness: the two bundles beside them")
@@ -597,10 +668,10 @@
     (let [fx (cut-fixture)
           _ (spit (io/file (:a fx) "svgfx-o/i.svg") "<svg>I</svg>")
           r (cut! fx {:svg {:keep #{:flags/es}} :files ["/o/i.svg"]})]
-      (is (= [["/o/i.svg" "/wb/svg/flags.svg"] "/o/i.b2f14057.svg" "/wb/svg/flags.bcbee146.svg"]
+      (is (= [["/o/i.svg" "/wb/svg/flags.svg"] "/o/i.b2f14057.svg" "/wb/svg/flags.8956cbf0.svg"]
              [(sort (keys (:files r))) (get-in r [:files "/o/i.svg" :path]) (get-in r [:files "/wb/svg/flags.svg" :path])])
           "beside :files, each single file and each sprite is named, the single under its own root")
-      (is (= ["<svg>I</svg>" flags-cut] [(slurp (io/file (:out fx) "svgfx-o/i.b2f14057.svg")) (slurp (io/file (:out fx) svg-dir "flags.bcbee146.svg"))])
+      (is (= ["<svg>I</svg>" flags-cut] [(slurp (io/file (:out fx) "svgfx-o/i.b2f14057.svg")) (slurp (io/file (:out fx) svg-dir "flags.8956cbf0.svg"))])
           "and written there"))))
 
 (deftest a-release-refuses-a-cut-it-cannot-make-naming-why-and-writes-nothing
@@ -650,9 +721,10 @@
 
 (deftest what-a-release-cuts-boots-a-handler-that-draws-from-the-fingerprinted-sprite
   (let [{:keys [a out]} (cut-fixture)
+        _ (spit (doto (io/file a "svgfx-o/svg/flags/es.svg") io/make-parents) (doc "<rect width=\"10\" height=\"5\" fill=\"#c60b1e\"/>"))
         sheets ["/o/a.css"] scripts ["/o/b.js"]
         result (optimise/optimise! {:roots [assets/base-root {:path "/o/" :root "svgfx-o"}] :classpath [(io/file "resources") a] :out out
-                                    :bundles (wshell/linked sheets scripts) :svg {:keep #{:icons.lucide/menu :icons.lucide/x}}})
+                                    :bundles (wshell/linked sheets scripts) :svg {:keep #{:icons.lucide/menu :icons.lucide/x :flags/es}}})
         sprite (str cut-head (lucide-symbol "menu") (lucide-symbol "x") "</svg>\n")
         path "/wb/svg/icons.lucide.96f849e4.svg"
         config {:routes  [["/svg" {:get (fn [r] {:status 200 :body (pr-str (:wb/svg r))})}]
@@ -670,8 +742,12 @@
         (let [app (wb/handler config)
               get* (fn [p & [ae]] (app (cond-> (mock/request :get p) ae (mock/header "Accept-Encoding" ae))))
               href #(body (app (mock/request :get "/h" {"k" %})))]
-          (is (= {"icons.lucide" {:path "/wb/svg/icons.lucide.svg" :names #{"menu" "x"}}} (read-string (body (get* "/svg"))))
-              "the release serves the group the build cut, with the names it kept")
+          (is (= {"icons.lucide" {:path "/wb/svg/icons.lucide.svg" :names #{"menu" "x"}}
+                  "flags"        {:path "/wb/svg/flags.svg" :names #{"es"}}}
+                 (read-string (body (get* "/svg"))))
+              "the release serves each group the build cut, with the names it kept, a stack of views read back like a sprite of symbols")
+          (is (= ["/wb/svg/flags.8956cbf0.svg#es" flags-cut] [(href "flags/es") (slurp (:body (get* "/wb/svg/flags.8956cbf0.svg")))])
+              "a page draws a drawing of colours from its fingerprinted stack, by its view")
           (is (= [(str path "#menu") (str path "#x")] [(href "icons.lucide/menu") (href "icons.lucide/x")])
               "a page draws from the fingerprinted sprite")
           (let [r (get* path)

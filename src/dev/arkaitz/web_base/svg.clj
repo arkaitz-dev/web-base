@@ -2,8 +2,12 @@
   "SVG by directory (since 0.33.0). Every file under `svg/` of an asset root — the
   host's `public/svg/`, a plugin's `<root>/svg/` — belongs to the group its directory
   names: `svg/icons/lucide/menu.svg` is `menu` of group `icons.lucide`, which a page
-  draws as `:icons.lucide/menu`. Each group is served as one sprite, a `<symbol>` per
-  file, at `/wb/svg/<group>.svg`.
+  draws as `:icons.lucide/menu`. Each group is served as one file at `/wb/svg/<group>.svg`:
+  a group of icons as a sprite, a `<symbol>` per file, which a page draws with a `<use>`; any
+  other group as a stack of views (since 0.34.0), each file an `<svg>` of its own placed
+  corner to corner with the others, under the `<view>` its name frames, which a page draws with an `<img>` — WebKit
+  resolves no id of a symbol through a `<use>` of another file, so a gradient, pattern, clip
+  or mask drawn that way is lost there.
 
   A group under `icons` (`icons`, `icons.lucide`) holds icons: they draw with shapes
   alone and have no colour of their own — every `fill`, `stroke` and `color` is `none` or
@@ -21,8 +25,10 @@
   a `url(#id)` names — repeats nothing in turn, so no file multiplies itself; and
   `clip-path` and `mask` are `none` or `url(#id)`. Every id is rewritten `<name>--<id>`, and every reference to it,
   so two files of a group never answer to one id — a name has no `--`, so a rewritten id
-  is never a symbol's. The symbol is written on one line, attributes sorted, nothing
-  between elements: the sprite is minified by construction.
+  is never a symbol's or a view's. A viewBox is four numbers below a billion, of nine
+  decimals at most, its width and height above zero; a drawing of colours loses its
+  `overflow`. Each drawing is written on one line, attributes sorted, nothing between
+  elements: the sprite is minified by construction.
 
   A group's files merge across roots; one name drawn differently in two roots is refused
   naming both. A group in a jar is found through the jar's directory entries, which
@@ -331,29 +337,66 @@
       (str "<" tag as ">" (apply str (map #(written name %) children)) "</" tag ">")
       (str "<" tag as "/>"))))
 
-(defn- view-box [where attrs]
-  (or (get attrs "viewBox")
-      (let [num #(when % (second (re-matches #"\s*([0-9]+(?:\.[0-9]+)?)(?:px)?\s*" %)))
-            w (num (get attrs "width")) h (num (get attrs "height"))]
-        (if (and w h)
-          (str "0 0 " w " " h)
-          (refuse where "has neither a viewBox nor a numeric width and height to make one from")))))
+;; An exponent of four digits at most: BigDecimal refuses one past an int, with an exception
+;; that would name neither the file nor the cause, and `bounded?` refuses anything near that.
+(def ^:private number #"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]{1,4})?")
+
+(defn- bounded?
+  "Whether `n` is below a billion either way and has nine decimals at most: a sprite writes
+  a viewBox's numbers out in full, and `1e999999999` written out would be a billion digits."
+  [^java.math.BigDecimal n]
+  (and (< (.abs n) 1000000000M) (<= (.scale (.stripTrailingZeros n)) 9)))
+
+(defn- view-box-numbers
+  "The four numbers of `vb`, a viewBox, or nil unless it is four numbers, each `bounded?`,
+  whose last two — its width and height — are above zero."
+  [^String vb]
+  (let [parts (remove str/blank? (str/split (str/trim vb) #"[\s,]+"))]
+    (when (and (= 4 (count parts)) (every? #(re-matches number %) parts))
+      (let [ns (mapv #(bigdec %) parts)]
+        (when (and (every? bounded? ns) (every? pos? (subvec ns 2))) ns)))))
+
+(defn- plain [^java.math.BigDecimal n]
+  (.toPlainString (.stripTrailingZeros n)))
+
+(defn- view-box
+  "The viewBox of a file's root `attrs`, made from its width and height when it has none,
+  written back as its four numbers in their plainest spelling — `1.` or `1e1` is a number
+  here and may not be one to an engine's SVG parser — or the refusal naming `where`."
+  [where attrs]
+  (let [vb (or (get attrs "viewBox")
+               (let [num #(when % (second (re-matches #"\s*([0-9]+(?:\.[0-9]+)?)(?:px)?\s*" %)))
+                     w (num (get attrs "width")) h (num (get attrs "height"))]
+                 (if (and w h)
+                   (str "0 0 " w " " h)
+                   (refuse where "has neither a viewBox nor a numeric width and height to make one from"))))]
+    (if-let [ns (view-box-numbers vb)]
+      (str/join " " (map plain ns))
+      (refuse where (str "has a viewBox that is not four numbers below a billion, of nine decimals at most, with a width and a height above zero: \"" (one-line vb) "\"")))))
 
 (defn symbol-of
-  "The `<symbol>` file `bytes`, `name` of `group`, becomes in its sprite — one line — or the
-  refusal naming `where`."
+  "What file `bytes`, `name` of `group`, becomes in its sprite — one line — or the refusal
+  naming `where`: in a group of icons a `<symbol id=name>`, which a page draws with a
+  `<use>`; in any other group an `<svg>` of its own, which the sprite places at an offset
+  under a `<view id=name>`, for a page to draw with an `<img>` (see `sprite`)."
   [where group name ^bytes bytes]
   (let [[_ attrs children] (checked where group (parsed where bytes))
+        icons? (icon-group? group)
         root (cond-> (-> (select-keys attrs root-attributes)
-                         (assoc "viewBox" (view-box where attrs) "id" name))
+                         (assoc "viewBox" (view-box where attrs)))
+               icons? (assoc "id" name)
                ;; SVG fills black by default: an icon whose file says nothing fills in the
                ;; text's colour instead, since an icon has no colour of its own.
-               (and (icon-group? group) (not (contains? attrs "fill"))) (assoc "fill" "currentColor"))]
+               (and icons? (not (contains? attrs "fill"))) (assoc "fill" "currentColor")
+               ;; A drawing of colours stands beside others in one image: drawn past its
+               ;; viewBox it would paint inside its neighbour's view.
+               (not icons?) (dissoc "overflow"))
+        tag (if icons? "symbol" "svg")]
     (when (empty? children)
       (refuse where "draws nothing"))
-    (str "<symbol" (apply str (for [[k v] (sort root)]
-                                (str " " k "=\"" (escaped (one-line (if (= "id" k) v (renamed name k v)))) "\"")))
-         ">" (apply str (map #(written name %) children)) "</symbol>")))
+    (str "<" tag (apply str (for [[k v] (sort root)]
+                              (str " " k "=\"" (escaped (one-line (if (= "id" k) v (renamed name k v)))) "\"")))
+         ">" (apply str (map #(written name %) children)) "</" tag ">")))
 
 (defn- comment-safe
   "`text` as the body of an XML comment: a space for every character XML 1.0 has no place
@@ -362,21 +405,61 @@
   [^String text]
   (-> (str/trim text) (str/replace not-xml-1-0 " ") (str/replace #"-(?=-)" "- ")))
 
+(def ^:private max-stack-span
+  "The most units a stack of views may span, across or down: declared, from a measurement
+  (2026-12-20, WebKit 26.0 and Chromium 145) in which a drawing placed 20000001 units along was
+  drawn exactly and one placed 40000001 along was drawn blank in both, with no error — the
+  engines place it in single precision. Half the last span measured exact."
+  10000000M)
+
+(defn- size-of
+  "The width and height of `drawing`, as its root's viewBox gives them."
+  [drawing]
+  (subvec (view-box-numbers (second (re-find #"^<svg[^>]* viewBox=\"([^\"]+)\"" drawing))) 2))
+
+(defn- stacked
+  "`drawings`, `[[name drawing] …]` of a group of colours, placed corner to corner down a
+  diagonal one unit apart, each under the `<view>` that frames it and carries its
+  `preserveAspectRatio`: an `<img>` of `<sprite>#<name>` draws that drawing alone, its own ids
+  resolved inside the image. A view frames and does not clip, so an image of another shape
+  shows the stack beside its view; down a diagonal no drawing shares a row or a column with
+  another, and what shows there is empty. Measured 2026-12-20: a `<use>` of another file draws
+  no gradient or pattern in WebKit and ignores a clip or a mask there, where an image of a view
+  draws them all, in WebKit and Chromium; and in a row, an image wider than its drawing showed
+  its neighbours in both."
+  [drawings]
+  (loop [[[n d] & more] drawings x 0M y 0M lines []]
+    (if-not n
+      [lines (when (seq lines) (str "0 0 " (plain (- x 1M)) " " (plain (- y 1M))))]
+      (let [root (re-find #"^<svg[^>]*>" d)
+            [w h] (size-of root)
+            fit (second (re-find #" preserveAspectRatio=\"([^\"]+)\"" root))
+            placed (str "<svg height=\"" (plain h) "\" width=\"" (plain w) "\" x=\"" (plain x) "\" y=\"" (plain y) "\"" (subs d 4))]
+        (recur more (+ x w 1M) (+ y h 1M)
+               (conj lines (str "<view id=\"" n "\"" (when fit (str " preserveAspectRatio=\"" fit "\""))
+                                " viewBox=\"" (plain x) " " (plain y) " " (plain w) " " (plain h) "\"/>" placed)))))))
+
 (defn sprite
-  "The sprite of `group` — `{:symbols {name symbol} :licenses [text …]}` — with only the
-  names of `kept` when given: an `<svg>` line, each licence as a comment, a symbol per line
-  in name order, the closing tag."
+  "The sprite of `group` — `{:symbols {name drawing} :licenses [text …]}` — with only the
+  names of `kept` when given: an `<svg>` line, each licence as a comment, a line per drawing
+  in name order, the closing tag. A group of icons is a `<symbol>` a line, for a `<use>`; any
+  other group a `<view>` and its drawing a line, placed down a diagonal, for an `<img>`."
   ([group] (sprite group nil))
   ([{:keys [symbols licenses]} kept]
-   (str "<svg xmlns=\"" svg-ns "\">\n"
-        (apply str (for [l licenses] (str "<!-- " (comment-safe l) " -->\n")))
-        (apply str (for [[n s] (sort-by key symbols) :when (or (nil? kept) (contains? kept n))] (str s "\n")))
-        "</svg>\n")))
+   (let [chosen (for [[n s] (sort-by key symbols) :when (or (nil? kept) (contains? kept n))] [n s])
+         views? (some #(str/starts-with? (val %) "<svg") symbols)
+         [lines box] (if views? (stacked chosen) [(map second chosen) nil])]
+     (str "<svg xmlns=\"" svg-ns "\"" (when box (str " viewBox=\"" box "\"")) ">\n"
+          (apply str (for [l licenses] (str "<!-- " (comment-safe l) " -->\n")))
+          (apply str (for [line lines] (str line "\n")))
+          "</svg>\n"))))
 
 (defn names-in
-  "The names of the symbols of `sprite-text`, a sprite this namespace wrote."
+  "The names of the drawings of `sprite-text`, a sprite this namespace wrote: its symbols'
+  ids, or its views'."
   [sprite-text]
-  (set (map second (re-seq #"(?m)^<symbol[^>]* id=\"([^\"]+)\"" sprite-text))))
+  ;; A licence is a comment, and its text may hold a line that reads like a drawing.
+  (set (map second (re-seq #"(?m)^<(?:symbol|view)[^>]* id=\"([^\"]+)\"" (str/replace sprite-text #"(?s)<!--.*?-->" "")))))
 
 ;; --- finding the files ---------------------------------------------------------------
 
@@ -502,4 +585,11 @@
            :else (refuse where "is neither an .svg nor a LICENSE: svg/ holds drawings")))
        {} found)]
      ;; ::seen is bookkeeping; a group with no drawing — a LICENSE alone — is no group.
+     (doseq [[g {:keys [symbols]}] result
+             :when (and (seq symbols) (not (icon-group? g)))
+             :let [sizes (map size-of (vals symbols))
+                   span (- (max (reduce + (map #(inc (first %)) sizes)) (reduce + (map #(inc (second %)) sizes))) 1M)]
+             :when (> span max-stack-span)]
+       (refuse (str "group " g) (str "spans " (.toPlainString (.stripTrailingZeros ^BigDecimal span)) " units corner to corner, more than the "
+                                     max-stack-span " an engine draws a drawing exactly within: give its largest drawings a smaller viewBox")))
      (into {} (for [[g v] result :when (seq (:symbols v))] [g (dissoc v ::seen)]))))))

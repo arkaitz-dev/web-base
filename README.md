@@ -970,37 +970,90 @@ host behind TLS without `:proxy-hops` refuses those from browsers that send no
 
 ### SVG
 
-Every file under `svg/` of a root the base serves — `resources/public/svg/` for your
-`:static`, and each plugin's own — is a drawing (since 0.33.0), grouped by the directory it
-sits in: `svg/icons/lucide/menu.svg` is `:icons.lucide/menu`, `svg/flags/es.svg` is
-`:flags/es`. Directories and names are lowercase words joined by single hyphens. A
-group's files merge across roots, and one name drawn two different ways is refused at the
-start, naming both files. A `LICENSE` in a group's directory travels with it.
+SVG files are grouped by the directory they sit in (since 0.33.0), and each group is served
+as one sprite a page draws from with a `<use>`. Where a file sits decides two things at
+once: the keyword a page names it by, and the rules it is held to.
 
-Each group is served as one sprite, `/wb/svg/<group>.svg`, and a page draws from it with a
-`<use>`:
+**Where they go.** Under `svg/` of a root the base serves, and nowhere else:
+
+- the application's, under its `:static` root — with `:static {:root "public"}`, that is
+  `resources/public/svg/`;
+- a plugin's, under the root of its `:assets` — `<its classpath prefix>/svg/`.
+
+A file outside a served root — `resources/svg/`, say — is never read, and a page that names
+it is refused because its group is not served. Every file under `svg/` sits in at least one
+directory, and each directory and file name is lowercase words joined by single hyphens.
+Anything else under `svg/` refuses the start: a stray file, a name in capitals, a symbolic
+link. Hidden files (`.DS_Store`) are skipped.
+
+**How they are named.** The directories under `svg/`, joined with dots, are the group; the
+file, without `.svg`, is the name:
+
+| File | Keyword | Sprite |
+|---|---|---|
+| `resources/public/svg/icons/lucide/menu.svg` | `:icons.lucide/menu` | `/wb/svg/icons.lucide.svg` |
+| `resources/public/svg/icons/brand/logo.svg` | `:icons.brand/logo` | `/wb/svg/icons.brand.svg` |
+| `resources/public/svg/flags/es.svg` | `:flags/es` | `/wb/svg/flags.svg` |
+| `resources/public/svg/animals/farm/cow.svg` | `:animals.farm/cow` | `/wb/svg/animals.farm.svg` |
+
+A group's files merge across roots: a plugin's `svg/icons/lucide/` and yours make one
+sprite, and the same name in both is accepted only when the two draw the same thing — two
+different drawings of one name refuse the start, naming both files. A `LICENSE` file in a
+group's directory goes at the head of its sprite, as a comment.
+
+**Inside `svg/icons/` or outside it.** A group whose first directory is `icons` holds icons;
+every other group holds drawings with colours of their own:
+
+| | under `svg/icons/…` | anywhere else under `svg/` |
+|---|---|---|
+| Colour | the text's, `currentColor`: an icon takes whatever colour the text around it has, in light and dark alike, so it meets the text's contrast | its own, as drawn |
+| What it may say about paint | only `currentColor` and `none`; any other colour refuses the start, naming the file and the attribute | any colour, gradients, patterns |
+| A file that sets no fill | fills in `currentColor` | fills black, as any SVG |
+| Elements | shapes (`path`, `circle`, `ellipse`, `rect`, `line`, `polyline`, `polygon`) and `g` | those, plus `defs`, gradients, `clipPath`, `mask`, `pattern` and a `<use>` of its own ids |
+| Meant for | glyphs drawn like letters: buttons, menus, statuses | flags, logos in colour, illustrations |
+
+So moving a file across that line changes its keyword — every page that names it must
+change too — and the rules it must pass: a flag moved under `icons/` is refused for its
+colours, and an icon moved out of it is drawn black unless it says otherwise.
+
+**What every file is checked for**, when the handler is built — a file that does not pass
+refuses the start, naming the file and why. It is parsed with no DTD and no external
+entity, and holds nothing but drawing: no script, no `foreignObject`, no `style` element or
+attribute, no event attribute, no reference outside itself, no `clip-path` or `mask` that is
+not one of its own ids, no text — an editor's text is converted to paths before the file goes
+here — and no attribute a drawing is not made of. Something a `<use>` or a pattern repeats may not repeat anything in
+turn, so no file can multiply its own size. Its ids are rewritten `<name>--<id>`, with every
+reference to them, so two drawings in one sprite never collide. A `title`, `desc`,
+`metadata`, comments, `class`, `role`, `data-*`, `aria-*` and whatever an editor writes in a
+namespace of its own (`inkscape:`, `sodipodi:`) are dropped:
+what a drawing means is said by the page that shows it. Each symbol is one line.
+
+**Drawing one in a page.** `wb/svg-href` answers what a `<use>` points to — the group's
+sprite and the drawing's id, `/wb/svg/icons.lucide.svg#menu` — and refuses, naming it, a
+keyword that is not `:<group>/<name>`, a group that is not served and a name its group does
+not draw. The outer `<svg>` gives the size; the drawing's own `viewBox` scales into it:
 
 ```clojure
-[:svg {:aria-hidden "true"} [:use {:href (wb/svg-href request :icons.lucide/menu)}]]
+;; An icon: the text's colour, hidden from screen readers when a label beside it says the same.
+[:svg {:width 24 :height 24 :aria-hidden "true"}
+ [:use {:href (wb/svg-href request :icons.lucide/menu)}]]
+
+;; A drawing with colours of its own that means something: give it a name.
+[:svg {:width 30 :height 20 :role "img" :aria-label "Spain"}
+ [:use {:href (wb/svg-href request :flags/es)}]]
 ```
 
-`wb/svg-href` answers the sprite's path and the drawing's id — `/wb/svg/icons.lucide.svg#menu`
-— and refuses a keyword that is not `:<group>/<name>`, a group that is not served and a
-name its group does not draw. In development a group's sprite is built when the handler
-is, from the files themselves, and revalidated by its ETag on every load.
+A subtle edge to set a coloured drawing off from what is around it is the page's to add, in
+CSS on the outer `<svg>`: `border: 1px solid` in a colour of your palette. An icon needs
+none. A kit may wrap all of this in components of its own.
 
-**What a file may hold is checked when the handler is built**, and a file that does not
-pass refuses the start, naming the file and why. It is parsed with no DTD and no external
-entity; it may draw with shapes, groups, gradients, clip paths, masks, patterns and a
-`<use>` of its own ids, and nothing else — no script, no `foreignObject`, no `style`, no
-event attribute, no reference outside itself. An element a `<use>` or a pattern repeats may
-not repeat anything in turn. Its ids are rewritten `<name>--<id>`, each reference with
-them, so two drawings in one sprite cannot collide. A `title`, `desc` or `metadata`, comments and
-`class` are dropped; each symbol is written on one line.
-
-**A group under `icons` is icons**: drawn with shapes and groups alone, it paints in the colour of the text around it —
-`currentColor`, and `none` — and has no colour of its own; one that names another is
-refused. Every other group keeps the colours it is drawn in.
+**In development and in a release.** In development and in tests each group's sprite is
+built when the handler is, from every file of the group, and served at `/wb/svg/<group>.svg`,
+revalidated by its ETag on every load: add a file and restart. A release serves only what
+the build wrote: `optimise!`'s `:svg {:keep #{…}}` (see "Assets for production") cuts each
+group to the drawings named there, under a fingerprint, and a keyword the cut left out is
+refused at render with "a release's cut left it out". So a keyword put together at run time
+— `(keyword "flags" country)` — has to be listed in `:keep` by hand, every one it may be.
 
 ### Assets for production
 

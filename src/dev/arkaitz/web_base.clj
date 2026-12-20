@@ -50,6 +50,7 @@
             [dev.arkaitz.web-base.server :as server]
             [dev.arkaitz.web-base.session :as session]
             [dev.arkaitz.web-base.shell :as shell]
+            [dev.arkaitz.web-base.svg :as svg]
             [clojure.java.io :as io]
             [clojure.string :as str]
             [clojure.tools.logging :as tools-log]
@@ -755,6 +756,49 @@
               (handler (assoc request :body (java.io.ByteArrayInputStream. body)))))
           (handler request))))))
 
+(def ^:private sprite-logical
+  "The path a group's sprite is served at, before any fingerprint: `/wb/svg/<group>.svg`."
+  #"/wb/svg/(.+)\.svg")
+
+(defn- svg-index
+  "`{group {:path logical :names #{…}}}` of every SVG group served, and in development
+  `:bytes` and `:etag` too. With a release manifest, the groups are its `:files` at
+  `/wb/svg/<group>.svg`, read from the bytes the manifest check has just verified; without
+  one, they are built here from `svg/` under each root served, so a file that is not
+  admitted refuses the start."
+  [manifest roots]
+  (if (seq manifest)
+    (into {} (for [[logical {:keys [path]}] (:files manifest)
+                   :let [[_ group] (re-matches sprite-logical logical)]
+                   :when group]
+               [group {:path  logical
+                       :names (svg/names-in (slurp (resource-of roots path) :encoding "UTF-8"))}]))
+    (into {} (for [[group g] (svg/groups roots)
+                   :let [text (svg/sprite g)
+                         bytes (.getBytes ^String text java.nio.charset.StandardCharsets/UTF_8)]]
+               [group {:path  (str "/wb/svg/" group ".svg")
+                       :names (set (keys (:symbols g)))
+                       :bytes bytes
+                       :etag  (str "\"" (assets/fingerprint bytes) "\"")}]))))
+
+(defn- svg-handler
+  "In development, each group's sprite at `/wb/svg/<group>.svg`, built at the start and
+  revalidated on every load — `no-cache`, a 304 for the ETag of its bytes. A release
+  serves its written sprites as files, and this answers nothing."
+  [index render]
+  (refusing-unread
+    (fn [{:keys [uri request-method headers]}]
+      (when (#{:get :head} request-method)
+        (when-let [[_ group] (re-matches sprite-logical uri)]
+          (when-let [{:keys [^bytes bytes etag]} (get index group)]
+            (when bytes
+              (if (= etag (get headers "if-none-match"))
+                {:status 304 :headers {"ETag" etag "Cache-Control" "no-cache"}}
+                {:status  200
+                 :headers {"Content-Type" "image/svg+xml" "ETag" etag "Cache-Control" "no-cache"}
+                 :body    (java.io.ByteArrayInputStream. bytes)}))))))
+    render))
+
 (defn- with-assets
   "Assets first — the base's `/wb/` before any other, so nothing can shadow the base's
   own, then each `:assets` root a plugin or the host named, then the host's sessionless
@@ -762,9 +806,10 @@
   conditional GETs with a 304: the resource handlers emit `Last-Modified` and nothing
   else honoured it, so every page load re-sent htmx whole. Every asset is revalidated on
   each load (`revalidated`). `render` answers an asset request the body limit refused."
-  [assets static served sessionless render app]
+  [assets static served svg-index sessionless render app]
   (apply ring/routes
-         (remove nil? [(asset-handler base-asset-options served render)
+         (remove nil? [(when (some :bytes (vals svg-index)) (svg-handler svg-index render))
+                       (asset-handler base-asset-options served render)
                        (when (seq assets)
                          (apply ring/routes (map #(asset-handler % served render) assets)))
                        sessionless
@@ -891,10 +936,12 @@
 (defn- wrap-page-assets
   "Puts `:wb/stylesheets`, `:wb/site-scripts`, `:wb/bundles` — the manifest's two
   bundles, each `{:path :integrity}` — and `:wb/files` — each single file's logical path
-  to the one it is served at — on every request, each only when there is one, outermost,
+  to the one it is served at — and `:wb/svg`, each SVG group's sprite path and names, on
+  every request, each only when there is one, outermost,
   so the shell links them on a page and on an error page alike."
-  [handler stylesheets scripts manifest]
+  [handler stylesheets scripts manifest svg-index]
   (let [extra (cond-> {}
+                (seq svg-index)   (assoc :wb/svg (update-vals svg-index #(select-keys % [:path :names])))
                 (seq stylesheets) (assoc :wb/stylesheets (vec stylesheets))
                 (seq scripts)     (assoc :wb/site-scripts (vec scripts))
                 (seq manifest)    (assoc :wb/bundles (update-vals (select-keys manifest (keys assets/kinds))
@@ -1022,7 +1069,8 @@
     (check-site-scripts! scripts)
     (check-static-readable! asset-manifest static)
     (assets/check-manifest! asset-manifest (partial resource-of (asset-roots assets static)) (shell/linked stylesheets scripts))
-    (let [body-limit    (or max-body-bytes security/default-max-body-bytes)
+    (let [svgs          (svg-index asset-manifest (asset-roots assets static))
+          body-limit    (or max-body-bytes security/default-max-body-bytes)
           multipart-for (multipart-spec router body-limit)
           ;; What answers before any route: a sessionless path's own renderer, else the
           ;; base's bare page.
@@ -1053,7 +1101,7 @@
         ;; base's rendered 500, not a raw exception at the adapter. Outside i18n, so it
         ;; renders without a negotiated locale.
         ((:wrap (error/middleware bare-error)))
-        (->> (with-assets assets static (assets/served-paths asset-manifest) (sessionless-handler sessionless bare-error) bare-error))
+        (->> (with-assets assets static (assets/served-paths asset-manifest) svgs (sessionless-handler sessionless bare-error) bare-error))
         ;; Outside the assets and the sessionless routes, so no path reads a body the
         ;; limit has not seen. A body read past it throws the 413 datum wherever it is
         ;; read, and the error boundary around the reader renders it. A declared length
@@ -1070,7 +1118,7 @@
         (cond-> (:proxy-hops security) (security/wrap-proxy (:proxy-hops security)))
         (security/wrap-headers security)
         (log/wrap-request-id (logged-path router))
-        (wrap-page-assets stylesheets scripts asset-manifest)
+        (wrap-page-assets stylesheets scripts asset-manifest svgs)
         (with-meta {::r/router router}))))))
 
 (def translator
@@ -1204,6 +1252,27 @@
   `logical` itself (since 0.32.0)."
   [request logical]
   (get (:wb/files request) logical logical))
+
+(defn svg-href
+  "`(svg-href request :icons.lucide/menu)` → the reference a `<use>` draws that SVG by:
+  its group's sprite — `/wb/svg/icons.lucide.svg`, under its fingerprint in a release —
+  and `#` its name (since 0.33.0). The keyword's namespace is the group, the directory
+  under `svg/` with dots for slashes; its name, the file's. Refused, naming it, when no
+  such group or drawing is served: a page would draw nothing."
+  [request k]
+  (when-not (and (keyword? k) (namespace k))
+    (throw (ex-info (str "web-base: an SVG is named :<group>/<name>, not " (pr-str k)) {:wb/svg k})))
+  (let [group (namespace k)
+        {:keys [path names]} (get-in request [:wb/svg group])]
+    (cond (nil? path)
+          (throw (ex-info (str "web-base: no SVG group " group " is served: its files go in svg/"
+                               (str/replace group "." "/") "/ of the application's or a plugin's assets")
+                          {:wb/svg k}))
+          (not (contains? names (name k)))
+          (throw (ex-info (str "web-base: SVG group " group " has no " (name k)
+                               (when (contains? (:wb/files request) path) ", or a release's cut left it out"))
+                          {:wb/svg k}))
+          :else (str (asset-path request path) "#" (name k)))))
 
 (defn link
   "`(link href attrs? & body)` → an `<a>` to a page of this application that swaps the

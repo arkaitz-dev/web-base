@@ -14,8 +14,10 @@
             [clojure.pprint :as pprint]
             [clojure.string :as str]
             [dev.arkaitz.web-base.assets :as assets]
-            [dev.arkaitz.web-base.render :as render])
+            [dev.arkaitz.web-base.render :as render]
+            [dev.arkaitz.web-base.svg :as svg])
   (:import [java.io ByteArrayOutputStream File IOException]
+           [java.net URL URLClassLoader]
            [java.nio.file FileVisitOption LinkOption]
            [java.util Locale]
            [java.nio.file Files]
@@ -422,6 +424,31 @@
                          " with an extension — " (pr-str files))
                     {:files files}))))
 
+(defn- check-svg!
+  "Refuses `svg` unless it is nil or `{:keep #{:<group>/<name> …}}`."
+  [svg]
+  (when-not (or (nil? svg)
+                (and (map? svg) (= #{:keep} (set (keys svg))) (set? (:keep svg))
+                     (every? #(and (keyword? %) (namespace %)) (:keep svg))))
+    (throw (ex-info (str "web-base optimise: :svg is {:keep #{:<group>/<name> …}}, the SVGs the release draws — " (pr-str svg))
+                    {:svg svg}))))
+
+(defn- sprites
+  "`[[logical bytes] …]`: the sprite of each group `keep` names, at `/wb/svg/<group>.svg`,
+  holding only the names `keep` gives it, the groups read from `svg/` under `roots` through
+  `entries`. A kept SVG no group draws is refused: misspelt, or its file gone."
+  [roots entries keep]
+  (with-open [loader (URLClassLoader. ^"[Ljava.net.URL;" (into-array URL (map #(.toURL (.toURI ^File %)) entries)) nil)]
+    (let [groups (svg/groups roots loader)]
+      (doseq [k (sort keep)]
+        (when-not (get-in groups [(namespace k) :symbols (name k)])
+          (throw (ex-info (str "web-base optimise: :svg :keep names " k ", which no file draws — it would be svg/"
+                               (str/replace (namespace k) "." "/") "/" (name k) ".svg under a root")
+                          {:svg k}))))
+      (doall (for [[group ks] (sort-by key (group-by namespace keep))]
+               [(str (:path assets/base-root) "svg/" group ".svg")
+                (.getBytes ^String (svg/sprite (get groups group) (set (map name ks))) "UTF-8")])))))
+
 (defn- written!
   "Writes `bytes` to `file`, with its `.gz` and `.br` beside it when each is the smaller,
   the gzip read back first: what a build serves precompressed must decode to the file."
@@ -496,12 +523,17 @@
   manifest. `:files` (since 0.32.0), a vector of local paths, writes each of those single
   files beside itself under a fingerprint — `/ui/icons.svg` as `/ui/icons.<8 hex>.svg`,
   with its `.gz` and `.br` — and names it in the manifest's `:files`; a page refers to it
-  through `wb/asset-path`. `:manifest`, a path under `:out`, also writes it there as EDN. `:brotli` names
+  through `wb/asset-path`. `:svg` (since 0.33.0), `{:keep #{:icons.lucide/menu …}}`, writes
+  the sprite of each group it names cut to the SVGs it names, read from `svg/` under the
+  base's root and each of `:roots` through `:classpath` alone — never from `:out`, where a
+  build writes sprites, and from a jar only when it lists its directories — as a
+  single file at `/wb/svg/<group>.svg`, which `wb/svg-href` refers to; a group it names
+  nothing of is left out. `:manifest`, a path under `:out`, also writes it there as EDN. `:brotli` names
   the program (\"brotli\" by default), `:timeout-ms` bounds each run of it.
 
   Before answering it reads back what it wrote — each bundle's bytes against its name and
   integrity, a `.gz` decoded — as the base reads a manifest at boot."
-  [{:keys [roots classpath out bundles files manifest brotli timeout-ms]
+  [{:keys [roots classpath out bundles files svg manifest brotli timeout-ms]
     :or   {brotli "brotli" timeout-ms default-timeout-ms}}]
   (doseq [{:keys [path root] :as r} roots]
     (when-not (and (string? path) (re-matches #"/(?:[^/\\]+/)*" path))
@@ -510,6 +542,7 @@
       (throw (ex-info (str "web-base optimise: a root's :root is a classpath prefix with no / at its ends — " (pr-str r)) {:root r}))))
   (check-bundles! bundles)
   (check-files! files)
+  (check-svg! svg)
   (when-not (or (nil? manifest) (and (string? manifest) (seq manifest) (not (str/starts-with? manifest "/"))
                                      (not-any? #{"" "." ".."} (str/split manifest #"[/\\]" -1))))
     (throw (ex-info (str "web-base optimise: :manifest is a path under :out — " (pr-str manifest)) {:manifest manifest})))
@@ -542,6 +575,10 @@
         prepared (doall (for [[kind paths] (sort-by key bundles)
                               :let [^bytes final (joined kind paths member-bytes)]]
                           [kind paths final]))
+        drawn    (when svg (sprites (cons assets/base-root roots) (rest entries) (:keep svg)))
+        ;; Before the singles are read, so the refusal names the clash and not the file.
+        _        (when-let [p (some (set (map first drawn)) files)]
+                   (throw (ex-info (str "web-base optimise: " p " is in :files and is the sprite :svg writes there") {:file p})))
         singles  (doall (for [p files] [p (file-bytes p)]))
         result  (into (sorted-map)
                       (for [[kind paths ^bytes final] prepared
@@ -550,12 +587,13 @@
                                   file  (io/file out base rel)]]
                         (do (written! file final path brotli timeout-ms)
                             [kind {:path path :integrity (assets/integrity final) :members paths}])))
+        placed  (concat (for [[p b] singles] [p b (root-of p)])
+                        (for [[p b] drawn] [p b assets/base-root]))
         result  (cond-> result
-                  (seq singles)
+                  (seq placed)
                   (assoc :files (into (sorted-map)
-                                      (for [[p ^bytes b] singles
-                                            :let [{:keys [root] at :path} (root-of p)
-                                                  path (assets/file-path p (assets/fingerprint b))]]
+                                      (for [[p ^bytes b {:keys [root] at :path}] placed
+                                            :let [path (assets/file-path p (assets/fingerprint b))]]
                                         (do (written! (io/file out root (subs path (count at))) b path brotli timeout-ms)
                                             [p {:path path :integrity (assets/integrity b)}])))))
         resource-of (fn [uri]

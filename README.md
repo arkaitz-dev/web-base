@@ -25,7 +25,7 @@ clinic's appointment book need this, unchanged? If not, it does not belong here.
 
 ```clojure
 ;; deps.edn — from Clojars
-dev.arkaitz/web-base {:mvn/version "0.32.4"}
+dev.arkaitz/web-base {:mvn/version "0.33.0"}
 
 ;; or straight from git, to track a commit
 dev.arkaitz/web-base {:git/url "https://github.com/arkaitz-dev/web-base"
@@ -968,6 +968,40 @@ gives is also what an anonymous POST's `Origin` is compared with (since 0.21.0),
 host behind TLS without `:proxy-hops` refuses those from browsers that send no
 `Sec-Fetch-Site`.
 
+### SVG
+
+Every file under `svg/` of a root the base serves — `resources/public/svg/` for your
+`:static`, and each plugin's own — is a drawing (since 0.33.0), grouped by the directory it
+sits in: `svg/icons/lucide/menu.svg` is `:icons.lucide/menu`, `svg/flags/es.svg` is
+`:flags/es`. Directories and names are lowercase words joined by single hyphens. A
+group's files merge across roots, and one name drawn two different ways is refused at the
+start, naming both files. A `LICENSE` in a group's directory travels with it.
+
+Each group is served as one sprite, `/wb/svg/<group>.svg`, and a page draws from it with a
+`<use>`:
+
+```clojure
+[:svg {:aria-hidden "true"} [:use {:href (wb/svg-href request :icons.lucide/menu)}]]
+```
+
+`wb/svg-href` answers the sprite's path and the drawing's id — `/wb/svg/icons.lucide.svg#menu`
+— and refuses a keyword that is not `:<group>/<name>`, a group that is not served and a
+name its group does not draw. In development a group's sprite is built when the handler
+is, from the files themselves, and revalidated by its ETag on every load.
+
+**What a file may hold is checked when the handler is built**, and a file that does not
+pass refuses the start, naming the file and why. It is parsed with no DTD and no external
+entity; it may draw with shapes, groups, gradients, clip paths, masks, patterns and a
+`<use>` of its own ids, and nothing else — no script, no `foreignObject`, no `style`, no
+event attribute, no reference outside itself. An element a `<use>` or a pattern repeats may
+not repeat anything in turn. Its ids are rewritten `<name>--<id>`, each reference with
+them, so two drawings in one sprite cannot collide. A `title`, `desc` or `metadata`, comments and
+`class` are dropped; each symbol is written on one line.
+
+**A group under `icons` is icons**: drawn with shapes and groups alone, it paints in the colour of the text around it —
+`currentColor`, and `none` — and has no colour of its own; one that names another is
+refused. Every other group keeps the colours it is drawn in.
+
 ### Assets for production
 
 In development every asset is served as its file and revalidated on each load. For a
@@ -1058,6 +1092,16 @@ What follows from it:
   which answers the fingerprinted one under a manifest that names it and the logical one
   otherwise, in development as in tests. A fingerprint-shaped name the manifest does not
   carry is an ordinary file, served revalidated.
+- **SVG sprites are cut to what the release draws** (since 0.33.0): `:svg {:keep
+  #{:icons.lucide/menu :flags/es}}` writes each group it names holding only the drawings it
+  names, at `/wb/svg/<group>.<8 hex>.svg` with its `.br` and `.gz` when they are smaller,
+  into the manifest's `:files`; a group it names nothing of is not written. The groups are
+  read from `svg/` under the base's root and each of `:roots` through `:classpath` alone,
+  never from `:out`, and a jar's `svg/` only when the jar lists its directories, as
+  tools.build writes one. A name no file draws stops
+  the build, naming the file it would be. Under that manifest `wb/svg-href` answers the
+  fingerprinted path, and refuses a drawing the cut left out — so a keyword put together
+  at run time belongs in `:keep` by hand. Without `:svg` a release serves no sprite.
 
 In a native image, register the manifest, the bundles and the single files as resources,
 as any other file your `:static` serves.

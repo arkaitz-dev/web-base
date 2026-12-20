@@ -4,10 +4,15 @@
   and sprite below is written by hand, never produced by the code under test. Fixtures live
   in temporary directories and jars on a class loader of their own, installed around each
   use, so no other test serves them."
-  (:require [clojure.java.io :as io]
+  (:require [clojure.edn :as edn]
+            [clojure.java.io :as io]
+            [clojure.java.shell :as shell]
             [clojure.string :as str]
             [clojure.test :refer [deftest is testing]]
             [dev.arkaitz.web-base :as wb]
+            [dev.arkaitz.web-base.assets :as assets]
+            [dev.arkaitz.web-base.optimise :as optimise]
+            [dev.arkaitz.web-base.shell :as wshell]
             [dev.arkaitz.web-base.svg :as svg]
             [ring.middleware.session.memory :as memory]
             [ring.mock.request :as mock])
@@ -17,7 +22,7 @@
            [java.nio.file Files LinkOption]
            [java.nio.file.attribute PosixFilePermissions]
            [java.security MessageDigest]
-           [java.util Base64 HexFormat]
+           [java.util Arrays Base64 HexFormat]
            [java.nio.file.attribute FileAttribute PosixFilePermission]
            [java.util.jar JarEntry JarOutputStream]
            [javax.xml.parsers DocumentBuilderFactory]))
@@ -486,3 +491,224 @@
     (is (= 404 (:status (with-loader [out] #(app (mock/request :get "/wb/svg/icons.lucide.svg"))))) "and no sprite is built at the unfingerprinted path")
     (is (= "REFUSED web-base: SVG group icons.lucide has no absent, or a release's cut left it out" (href "icons.lucide/absent"))
         "a name the cut left out is refused saying so")))
+
+;; --- a release's cut: optimise! :svg -----------------------------------------------------
+
+(def ^:private lucide-fixture
+  #(slurp (io/resource (str "dev/arkaitz/web_base/svg-fixtures/lucide/" % ".svg")) :encoding "UTF-8"))
+
+(defn- cut-fixture
+  "Two roots, `/o/` over a directory and `/s/` over a jar written as tools.build writes one,
+  each with a bundle member and drawings: in the directory three Lucide icons, a licence and
+  an icon group nothing keeps; in the jar a flag and one more Lucide icon. Neither is on the
+  test's class loader: only `:classpath` reaches them."
+  []
+  {:a   (dir-root {"svgfx-o/a.css" ".a{}" "svgfx-o/b.js" "b()"
+                   "svgfx-o/svg/icons/lucide/menu.svg" (lucide-fixture "menu")
+                   "svgfx-o/svg/icons/lucide/x.svg" (lucide-fixture "x")
+                   "svgfx-o/svg/icons/lucide/star.svg" (lucide-fixture "star")
+                   "svgfx-o/svg/icons/lucide/LICENSE" "ISC License -- lucide"
+                   "svgfx-o/svg/icons/unused/dot.svg" (lucide-fixture "info")})
+   :jar (jar-root {"svgfx-s/x.css" ".x{}"
+                   "svgfx-s/svg/flags/es.svg" (doc "<rect width=\"10\" height=\"5\" fill=\"#c60b1e\"/>")
+                   "svgfx-s/svg/icons/lucide/info.svg" (lucide-fixture "info")}
+                  true)
+   :out (temp-dir)})
+
+(def ^:private cut-roots [{:path "/o/" :root "svgfx-o"} {:path "/s/" :root "svgfx-s"}])
+
+(defn- cut! [{:keys [a jar out]} more]
+  (optimise/optimise! (merge {:roots cut-roots :classpath [a jar] :out out :manifest "m.edn"
+                              :bundles {:css ["/o/a.css"] :js ["/o/b.js"]}}
+                             more)))
+
+(defn- listing [^File dir]
+  (let [p (.toPath dir)]
+    (set (for [^File f (file-seq dir) :when (.isFile f)] (str/replace (str (.relativize p (.toPath f))) File/separator "/")))))
+
+(defn- decoded
+  "The bytes `program -dc` gives back for `file`: the program's own decoder, not the code's."
+  ^bytes [program ^File file]
+  (:out (shell/sh program "-dc" :in (Files/readAllBytes (.toPath file)) :out-enc :bytes)))
+
+(def ^:private lucide-symbol
+  #(str "<symbol fill=\"none\" id=\"" % "\"" lucide-root (lucide-shapes %) "</symbol>\n"))
+
+(def ^:private cut-head "<svg xmlns=\"http://www.w3.org/2000/svg\">\n<!-- ISC License - - lucide -->\n")
+
+;; Fingerprints and integrities below are shasum's and openssl's over these texts, written
+;; out by hand: never assets/fingerprint, assets/integrity or svg/sprite.
+(def ^:private lucide-cut (str cut-head (lucide-symbol "info") (lucide-symbol "menu") (lucide-symbol "x") "</svg>\n"))
+(def ^:private flags-cut
+  "<svg xmlns=\"http://www.w3.org/2000/svg\">\n<symbol id=\"es\" viewBox=\"0 0 10 10\"><rect fill=\"#c60b1e\" height=\"5\" width=\"10\"/></symbol>\n</svg>\n")
+
+(def ^:private svg-dir "dev/arkaitz/web_base/public/svg/")
+
+(deftest a-release-cuts-each-kept-groups-sprite-from-directories-and-jars-and-never-reads-out
+  (let [fx (cut-fixture)
+        keep #{:icons.lucide/menu :icons.lucide/x :icons.lucide/info :flags/es}
+        result (cut! fx {:svg {:keep keep}})
+        out (:out fx)
+        written (listing out)]
+    (is (nil? (io/resource "svgfx-o/svg/icons/lucide/menu.svg")) "witness: the fixture is on no class loader of the test's")
+    (is (= {"/wb/svg/flags.svg"        {:path "/wb/svg/flags.bcbee146.svg" :integrity "sha256-vL7hRnIC9mdt5XBhVcBvU7SWbsImM375AfPb1fmqEXc="}
+            "/wb/svg/icons.lucide.svg" {:path "/wb/svg/icons.lucide.289cc3ec.svg" :integrity "sha256-KJzD7CILpowdhf8yutkiB9pGtvXc/CRxhj/sMcTTCwU="}}
+           (:files result))
+        "the manifest names each kept group's sprite at its logical path, by shasum's fingerprint and openssl's integrity")
+    (is (= [lucide-cut flags-cut] [(slurp (io/file out svg-dir "icons.lucide.289cc3ec.svg")) (slurp (io/file out svg-dir "flags.bcbee146.svg"))])
+        "each sprite holds only what was kept — star cut — with the directory's icons and the jar's in one, and its licence")
+    (is (= (into #{"m.edn"} (map #(str svg-dir %) ["icons.lucide.289cc3ec.svg" "icons.lucide.289cc3ec.svg.gz" "icons.lucide.289cc3ec.svg.br"
+                                                    "flags.bcbee146.svg" "flags.bcbee146.svg.gz" "flags.bcbee146.svg.br"]))
+           (set (remove #(re-find #"/base-[0-9a-f]{8}\.(css|js)$" %) written)))
+        "written under the base's root and nowhere else: no sprite of a group nothing kept, nothing under a host's root")
+    (is (= 2 (count (filter #(re-find #"/base-[0-9a-f]{8}\.(css|js)$" %) written))) "witness: the two bundles beside them")
+    (doseq [ext [".gz" ".br"]
+            :let [plain (Files/readAllBytes (.toPath (io/file out svg-dir "icons.lucide.289cc3ec.svg")))]]
+      (is (Arrays/equals plain (decoded (if (= ext ".gz") "gzip" "brotli") (io/file out svg-dir (str "icons.lucide.289cc3ec.svg" ext))))
+          (str ext " decodes to the sprite, by the program's own decoder")))
+    (is (= result (edn/read-string (slurp (io/file out "m.edn")))) "the manifest written as EDN holds it")
+    (is (= [result written] [(cut! fx {:svg {:keep keep}}) (listing out)])
+        "a second build over its own :out gives the same manifest and the same files: what it wrote there is no source")
+    (let [ghost (lucide-fixture "star")]
+      (doseq [rel [(str svg-dir "icons/lucide/ghost.svg") "svgfx-o/svg/icons/lucide/ghost.svg" "svgfx-o/svg/garbage.txt"]]
+        (io/make-parents (io/file out rel))
+        (spit (io/file out rel) ghost))
+      (is (= result (cut! fx {:svg {:keep keep}})) "drawings and a stray file planted in :out, under both roots, change nothing")
+      (is (= result (cut! fx {:svg {:keep keep} :classpath [(:a fx) (:jar fx) out]}))
+          "nor with :out named on :classpath too, as a build's class directory may be")
+      (is (= "web-base optimise: :svg :keep names :icons.lucide/ghost, which no file draws — it would be svg/icons/lucide/ghost.svg under a root"
+             (refusal #(cut! fx {:svg {:keep (conj keep :icons.lucide/ghost)}})))
+          "control: what was planted in :out is never a drawing a release can keep"))
+    (is (some? (io/resource "svgfx-sys/svg/icons/sys/only.svg")) "witness: a drawing on the JVM's own classpath")
+    (is (= "web-base optimise: :svg :keep names :icons.sys/only, which no file draws — it would be svg/icons/sys/only.svg under a root"
+           (refusal #(optimise/optimise! {:roots [{:path "/y/" :root "svgfx-sys"}] :out (temp-dir) :bundles {:css ["/y/a.css"] :js ["/y/b.js"]}
+                                          :classpath [(dir-root {"svgfx-sys/a.css" ".a{}" "svgfx-sys/b.js" "b()"})]
+                                          :svg {:keep #{:icons.sys/only}}})))
+        "a drawing the JVM running the build can see, but :classpath does not name, is not read")
+    (let [fx (cut-fixture)
+          base (dir-root {(str svg-dir "icons/base/dot.svg") (lucide-fixture "info")})
+          r (cut! fx {:classpath [(:a fx) (:jar fx) base] :svg {:keep #{:icons.base/dot}}})]
+      (is (= ["/wb/svg/icons.base.svg"] (keys (:files r)))
+          "a drawing under the base's own root is read without the base's root in :roots"))
+    (let [ctx (dir-root {"svgfx-o/svg/icons/ctx/only.svg" (lucide-fixture "x")})]
+      (is (= "web-base optimise: :svg :keep names :icons.ctx/only, which no file draws — it would be svg/icons/ctx/only.svg under a root"
+             (with-loader [ctx] #(refusal (fn [] (cut! (assoc (cut-fixture) :out (temp-dir)) {:svg {:keep #{:icons.ctx/only}}})))))
+          "a drawing on the build's own class loader but not on :classpath is not read"))
+    (let [fx (cut-fixture)
+          _ (spit (io/file (:a fx) "svgfx-o/i.svg") "<svg>I</svg>")
+          r (cut! fx {:svg {:keep #{:flags/es}} :files ["/o/i.svg"]})]
+      (is (= [["/o/i.svg" "/wb/svg/flags.svg"] "/o/i.b2f14057.svg" "/wb/svg/flags.bcbee146.svg"]
+             [(sort (keys (:files r))) (get-in r [:files "/o/i.svg" :path]) (get-in r [:files "/wb/svg/flags.svg" :path])])
+          "beside :files, each single file and each sprite is named, the single under its own root")
+      (is (= ["<svg>I</svg>" flags-cut] [(slurp (io/file (:out fx) "svgfx-o/i.b2f14057.svg")) (slurp (io/file (:out fx) svg-dir "flags.bcbee146.svg"))])
+          "and written there"))))
+
+(deftest a-release-refuses-a-cut-it-cannot-make-naming-why-and-writes-nothing
+  (let [shape "web-base optimise: :svg is {:keep #{:<group>/<name> …}}, the SVGs the release draws — "
+        none  #(str "web-base optimise: :svg :keep names " %1 ", which no file draws — it would be svg/" %2 " under a root")]
+    (doseq [[svg message data]
+            [[{:keep [:icons.lucide/menu]} (str shape "{:keep [:icons.lucide/menu]}") {:svg {:keep [:icons.lucide/menu]}}]
+             [{:keep #{:menu}} (str shape "{:keep #{:menu}}") {:svg {:keep #{:menu}}}]
+             [{:keep #{:icons.lucide/menu :menu}} (str shape (pr-str {:keep #{:icons.lucide/menu :menu}})) {:svg {:keep #{:icons.lucide/menu :menu}}}]
+             [{:keep #{"icons.lucide/menu"}} (str shape "{:keep #{\"icons.lucide/menu\"}}") {:svg {:keep #{"icons.lucide/menu"}}}]
+             [{:keep #{'icons.lucide/menu}} (str shape "{:keep #{icons.lucide/menu}}") {:svg {:keep #{'icons.lucide/menu}}}]
+             [#{:icons.lucide/menu} (str shape "#{:icons.lucide/menu}") {:svg #{:icons.lucide/menu}}]
+             [{} (str shape "{}") {:svg {}}]
+             [{:keep #{:icons.lucide/menu} :x 1} (str shape "{:keep #{:icons.lucide/menu}, :x 1}") {:svg {:keep #{:icons.lucide/menu} :x 1}}]
+             [{:keep #{:icons.lucide/menu :icons.lucide/nope}} (none ":icons.lucide/nope" "icons/lucide/nope.svg") {:svg :icons.lucide/nope}]
+             [{:keep #{:icons.lucide/menu :nope/menu}} (none ":nope/menu" "nope/menu.svg") {:svg :nope/menu}]
+             [{:keep #{:icons.lucide/Menu}} (none ":icons.lucide/Menu" "icons/lucide/Menu.svg") {:svg :icons.lucide/Menu}]
+             [{:keep #{:icons.lucide/menu :icons.unused/menu}} (none ":icons.unused/menu" "icons/unused/menu.svg") {:svg :icons.unused/menu}]]
+            :let [fx (cut-fixture)
+                  ;; Any exception, so a row a defect makes throw something else still says which row.
+                  r (try (cut! fx {:svg svg}) ::returned (catch Exception e [(ex-message e) (ex-data e)]))]]
+      (is (= [message data] r) (str (pr-str svg) ": refused, naming why"))
+      (is (= #{} (listing (:out fx))) (str (pr-str svg) ": nothing written")))
+    (let [config {:roots (cons assets/base-root cut-roots) :files ["/wb/svg/icons.lucide.svg"]}
+          fx (cut-fixture)]
+      (is (= "web-base optimise: /wb/svg/icons.lucide.svg is not under dev/arkaitz/web_base/public on the classpath"
+             (refusal #(cut! fx (assoc config :classpath [(:a fx) (:jar fx) (io/file "resources")]))))
+          "witness: without :svg, that single file is refused as absent")
+      (let [fx (cut-fixture)
+            r (try (cut! fx (assoc config :classpath [(:a fx) (:jar fx) (io/file "resources")]
+                                   :svg {:keep #{:flags/es :icons.lucide/menu}}))
+                   ::returned (catch Exception e [(ex-message e) (ex-data e)]))]
+        (is (= ["web-base optimise: /wb/svg/icons.lucide.svg is in :files and is the sprite :svg writes there" {:file "/wb/svg/icons.lucide.svg"}] r)
+            "with :svg writing that sprite — beside another — the clash is refused, naming it, before the file is looked for")
+        (is (= #{} (listing (:out fx))) "and nothing written")))
+    (doseq [svg [nil {:keep #{}}]
+            :let [fx (cut-fixture) r (cut! fx {:svg svg})]]
+      (is (not (contains? r :files)) (str (pr-str svg) ": accepted, with no sprite in the manifest"))
+      (is (= #{"m.edn"} (set (remove #(re-find #"/base-[0-9a-f]{8}\.(css|js)$" %) (listing (:out fx)))))
+          (str (pr-str svg) ": and none written")))
+    (let [fx (cut-fixture)]
+      (is (= ["/wb/svg/icons.lucide.svg"] (keys (:files (cut! fx {:svg {:keep #{:icons.lucide/menu}}}))))
+          "control: the same fixture, keeping what is drawn, writes a sprite"))))
+
+(defn- sri [^bytes b]
+  (str "sha256-" (.encodeToString (Base64/getEncoder) (.digest (MessageDigest/getInstance "SHA-256") b))))
+
+(deftest what-a-release-cuts-boots-a-handler-that-draws-from-the-fingerprinted-sprite
+  (let [{:keys [a out]} (cut-fixture)
+        sheets ["/o/a.css"] scripts ["/o/b.js"]
+        result (optimise/optimise! {:roots [assets/base-root {:path "/o/" :root "svgfx-o"}] :classpath [(io/file "resources") a] :out out
+                                    :bundles (wshell/linked sheets scripts) :svg {:keep #{:icons.lucide/menu :icons.lucide/x}}})
+        sprite (str cut-head (lucide-symbol "menu") (lucide-symbol "x") "</svg>\n")
+        path "/wb/svg/icons.lucide.96f849e4.svg"
+        config {:routes  [["/svg" {:get (fn [r] {:status 200 :body (pr-str (:wb/svg r))})}]
+                          ["/h" {:get (fn [r] {:status 200
+                                               :body (try (wb/svg-href r (keyword (get-in r [:query-params "k"])))
+                                                          (catch ExceptionInfo e (str "REFUSED " (ex-message e))))})}]]
+                :session {:store (memory/memory-store)} :csrf false
+                :assets [{:path "/o/" :root "svgfx-o"}] :stylesheets sheets :scripts scripts :asset-manifest result}]
+    (is (= {:path path :integrity "sha256-lvhJ5G2M2FfXBovtLkmerwQ1TbnegCgPoEvJzw+e9Oc="} (get-in result [:files "/wb/svg/icons.lucide.svg"]))
+        "the build names the cut sprite by shasum's fingerprint and openssl's integrity")
+    (is (nil? (io/resource (str svg-dir (subs path 8)))) "witness: the test's classpath holds no sprite of this build")
+    (with-loader [out a]
+      (fn []
+        (is (some? (io/resource "svgfx-o/svg/icons/lucide/star.svg")) "witness: star's file is on the classpath, so leaving it out is the cut's doing")
+        (let [app (wb/handler config)
+              get* (fn [p & [ae]] (app (cond-> (mock/request :get p) ae (mock/header "Accept-Encoding" ae))))
+              href #(body (app (mock/request :get "/h" {"k" %})))]
+          (is (= {"icons.lucide" {:path "/wb/svg/icons.lucide.svg" :names #{"menu" "x"}}} (read-string (body (get* "/svg"))))
+              "the release serves the group the build cut, with the names it kept")
+          (is (= [(str path "#menu") (str path "#x")] [(href "icons.lucide/menu") (href "icons.lucide/x")])
+              "a page draws from the fingerprinted sprite")
+          (let [r (get* path)
+                b (.readAllBytes (io/input-stream (:body r)))]
+            (is (= [200 "public, max-age=31536000, immutable"] [(:status r) (get-in r [:headers "Cache-Control"])]) "served immutable")
+            (is (= [sprite "sha256-lvhJ5G2M2FfXBovtLkmerwQ1TbnegCgPoEvJzw+e9Oc="] [(String. b "UTF-8") (sri b)])
+                "its bytes are the cut, by the test's own digest the integrity the manifest names"))
+          (let [r (get* path "br")]
+            (is (= ["br" sprite] [(get-in r [:headers "Content-Encoding"])
+                                  (String. ^bytes (:out (shell/sh "brotli" "-dc" :in (.readAllBytes (io/input-stream (:body r))) :out-enc :bytes)) "UTF-8")])
+                "and its .br, negotiated, decodes to it"))
+          (is (= 404 (:status (get* "/wb/svg/icons.lucide.svg"))) "no sprite is built at the unfingerprinted path")
+          (is (= "REFUSED web-base: SVG group icons.lucide has no star, or a release's cut left it out" (href "icons.lucide/star"))
+              "a drawing the cut left out is refused, saying so")
+          (is (= "REFUSED web-base: no SVG group icons.unused is served: its files go in svg/icons/unused/ of the application's or a plugin's assets"
+                 (href "icons.unused/dot"))
+              "a group the build wrote nothing of is not served, though its files are on the classpath"))))))
+
+(deftest a-release-built-without-svg-serves-no-sprite-and-reads-no-svg-directory
+  (let [{:keys [a out]} (cut-fixture)
+        _ (spit (doto (io/file a "svgfx-o/svg/flags/bad.svg") io/make-parents) (doc "<script/>"))
+        sheets ["/o/a.css"] scripts ["/o/b.js"]
+        result (optimise/optimise! {:roots [assets/base-root {:path "/o/" :root "svgfx-o"}] :classpath [(io/file "resources") a] :out out
+                                    :bundles (wshell/linked sheets scripts)})]
+    (is (not (contains? result :files)) "witness: the build wrote no sprite")
+    (with-loader [out a]
+      (fn []
+        (is (re-matches #"web-base svg: .*/svgfx-o/svg/flags/bad\.svg .*" (str (refusal #(app-over "svgfx-o"))))
+            "control: in development the same files refuse the start, so they are on the classpath and not admitted")
+        (let [app (wb/handler {:routes  [["/svg" {:get (fn [r] {:status 200 :body (pr-str (:wb/svg r))})}]
+                                         ["/h" {:get (fn [r] {:status 200
+                                                              :body (try (wb/svg-href r (keyword (get-in r [:query-params "k"])))
+                                                                         (catch ExceptionInfo e (str "REFUSED " (ex-message e))))})}]]
+                               :session {:store (memory/memory-store)} :csrf false
+                               :assets [{:path "/o/" :root "svgfx-o"}] :stylesheets sheets :scripts scripts :asset-manifest result})]
+          (is (= "nil" (body (app (mock/request :get "/svg")))) "the release boots, serving no group: svg/ is not read")
+          (is (= 404 (:status (app (mock/request :get "/wb/svg/icons.lucide.svg")))) "no sprite is built")
+          (is (= "REFUSED web-base: no SVG group icons.lucide is served: its files go in svg/icons/lucide/ of the application's or a plugin's assets"
+                 (body (app (mock/request :get "/h" {"k" "icons.lucide/menu"}))))
+              "and a page that draws one is refused, naming the group"))))))

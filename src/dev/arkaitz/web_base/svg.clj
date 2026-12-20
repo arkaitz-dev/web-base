@@ -469,36 +469,37 @@
   "Every group under `svg/` of `roots` (`[{:path :root}]`, as the base serves them):
   `{group {:symbols {name symbol} :licenses [text …]}}`. Refuses a file that is not
   admitted, one name drawn differently in two places, a symbolic link, a file that cannot
-  be read, and a file that is neither an `.svg`, a `LICENSE` nor hidden."
-  [roots]
-  (let [loader (or (.getContextClassLoader (Thread/currentThread)) (clojure.lang.RT/baseLoader))
-        found (for [{:keys [root]} roots
-                    [rel bytes-fn where] (root-files loader root)]
-                {:rel rel :bytes-fn bytes-fn :where where :file (last (str/split rel #"/"))})]
-    (let [result
-     (reduce
-      (fn [acc {:keys [rel bytes-fn where file]}]
-        (cond
-          (= "LICENSE" file)
-          (let [dirs (butlast (str/split rel #"/"))]
-            (when (empty? dirs) (refuse where "is a LICENSE in no group"))
-            (let [group (str/join "." dirs)
-                  text (String. ^bytes (bytes-fn) StandardCharsets/UTF_8)]
-              (update-in acc [group :licenses] #(if (some #{text} %) % (conj (vec %) text)))))
+  be read, and a file that is neither an `.svg`, a `LICENSE` nor hidden. Read through
+  `loader`, the thread's context class loader unless given: a build names its classpath."
+  ([roots] (groups roots (or (.getContextClassLoader (Thread/currentThread)) (clojure.lang.RT/baseLoader))))
+  ([roots ^ClassLoader loader]
+   (let [found (for [{:keys [root]} roots
+                     [rel bytes-fn where] (root-files loader root)]
+                 {:rel rel :bytes-fn bytes-fn :where where :file (last (str/split rel #"/"))})]
+     (let [result
+      (reduce
+       (fn [acc {:keys [rel bytes-fn where file]}]
+         (cond
+           (= "LICENSE" file)
+           (let [dirs (butlast (str/split rel #"/"))]
+             (when (empty? dirs) (refuse where "is a LICENSE in no group"))
+             (let [group (str/join "." dirs)
+                   text (String. ^bytes (bytes-fn) StandardCharsets/UTF_8)]
+               (update-in acc [group :licenses] #(if (some #{text} %) % (conj (vec %) text)))))
 
-          (str/ends-with? file ".svg")
-          (let [[group name] (located where rel)
-                bytes (bytes-fn)
-                symbol (symbol-of where group name bytes)]
-            (if-let [[seen-where seen] (get-in acc [group ::seen name])]
-              (if (= seen symbol)
-                acc
-                (refuse where (str "and " seen-where " are both " group "/" name ", with different drawings")))
-              (-> acc
-                  (assoc-in [group :symbols name] symbol)
-                  (assoc-in [group ::seen name] [where symbol]))))
+           (str/ends-with? file ".svg")
+           (let [[group name] (located where rel)
+                 bytes (bytes-fn)
+                 symbol (symbol-of where group name bytes)]
+             (if-let [[seen-where seen] (get-in acc [group ::seen name])]
+               (if (= seen symbol)
+                 acc
+                 (refuse where (str "and " seen-where " are both " group "/" name ", with different drawings")))
+               (-> acc
+                   (assoc-in [group :symbols name] symbol)
+                   (assoc-in [group ::seen name] [where symbol]))))
 
-          :else (refuse where "is neither an .svg nor a LICENSE: svg/ holds drawings")))
-      {} found)]
-    ;; ::seen is bookkeeping; a group with no drawing — a LICENSE alone — is no group.
-    (into {} (for [[g v] result :when (seq (:symbols v))] [g (dissoc v ::seen)])))))
+           :else (refuse where "is neither an .svg nor a LICENSE: svg/ holds drawings")))
+       {} found)]
+     ;; ::seen is bookkeeping; a group with no drawing — a LICENSE alone — is no group.
+     (into {} (for [[g v] result :when (seq (:symbols v))] [g (dissoc v ::seen)]))))))

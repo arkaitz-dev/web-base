@@ -5,6 +5,19 @@ changes what a working host sees. A **minor** adds, and may break: when it does,
 opens with **Breaking**, says what a host must change, and the README says "since" beside
 the behaviour. Every release is on Clojars as `dev.arkaitz/web-base` and tagged `vX.Y.Z`.
 
+## 0.33.0 — unreleased
+
+- **SVG by directory.** Every file under `svg/` of a served root is a drawing named
+  `:<group>/<name>` after its path — `svg/icons/lucide/menu.svg` is `:icons.lucide/menu` —
+  and each group is one sprite at `/wb/svg/<group>.svg`. `wb/svg-href` answers what a
+  `<use>` draws it by. Files are checked when the handler is built and refused, naming the
+  file, when they hold anything but a drawing: no DTD, script, style, event attribute or
+  outside reference, no repetition of a repetition. Ids are rewritten per drawing. A group
+  under `icons` paints in `currentColor` only; every other keeps its colours.
+- `optimise!` takes `:svg {:keep #{…}}`: each group it names is written cut to the drawings
+  it names, fingerprinted and compressed, into the manifest's `:files`, and a name no file
+  draws stops the build.
+
 ## 0.32.4 — 2026-12-19
 
 - **Fixed: a query string under a charset the JVM cannot decode lost its pairs in silence.**

@@ -247,7 +247,7 @@
   (is (not (re-matches (glob-regex "a/*.css") "a/cxcss")) "the rest of a glob is literal: a dot is a dot")
   (is (re-matches (glob-regex "a/**/*.css") "a/b/c/d.css") "both stars in one glob, each by its own rule"))
 
-(deftest every-asset-the-jar-ships-is-registered-for-a-native-image--files-and-never-their-directory
+(deftest every-asset-the-jar-ships-is-registered-for-a-native-image--files-and-never-a-directory
   (let [root  (io/file "resources")
         files (->> (file-seq (io/file root "dev/arkaitz/web_base/public"))
                    (filter #(.isFile ^File %))
@@ -257,7 +257,10 @@
     (is (seq globs) (str "the metadata is on the classpath at " metadata-path))
     (is (= 3 (count files)) (str "witness: the stylesheet, htmx and nav.js are read from resources/: " files))
     (is (= [] (remove hit? files)) "every asset is matched by a glob")
-    (is (not (hit? "dev/arkaitz/web_base/public"))
-        "and the directory is not: a registered directory is served as a listing of its names")
+    (is (= [] (remove hit? (for [kind ["css" "js"] suffix ["" ".br" ".gz"]]
+                             (str "dev/arkaitz/web_base/public/base-0123abcd." kind suffix))))
+        "nor is a bundle a release writes beside them left out, or its compressed copies")
+    (is (= [] (filter hit? ["dev/arkaitz/web_base/public" "dev/arkaitz/web_base/public/svg"]))
+        "and no directory is matched, this root or the one a release writes its sprites in: a registered directory is served as a listing of its names")
     (is (= [] (remove (fn [g] (some #(re-matches (glob-regex g) %) files)) globs))
         "no glob names something the jar does not ship")))

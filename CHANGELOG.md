@@ -5,6 +5,14 @@ changes what a working host sees. A **minor** adds, and may break: when it does,
 opens with **Breaking**, says what a host must change, and the README says "since" beside
 the behaviour. Every release is on Clojars as `dev.arkaitz/web-base` and tagged `vX.Y.Z`.
 
+## 0.34.1 — unreleased
+
+- **Fixed: a native binary answered `GET /wb/svg` with a listing of its sprites' names.** The
+  jar registered `public/*` for GraalVM, which since 0.33.0 also matched the directory a
+  release writes its sprites in, and an image serves a registered directory as a listing: 200,
+  where a jar answers 404. It registers `public/*.*` now — a name with an extension, which
+  every file served there has. Nothing changes on a JVM.
+
 ## 0.34.0 — 2026-12-21
 
 - **Breaking: a group of colours is drawn with an `<img>`, no longer a `<use>`.** Every group

@@ -5,7 +5,7 @@ changes what a working host sees. A **minor** adds, and may break: when it does,
 opens with **Breaking**, says what a host must change, and the README says "since" beside
 the behaviour. Every release is on Clojars as `dev.arkaitz/web-base` and tagged `vX.Y.Z`.
 
-## 0.35.0 — unreleased
+## 0.35.0 — 2026-12-25
 
 - **Breaking: a group of SVGs cannot end in a directory named by eight hexadecimal digits**, as
   `svg/photos/20261221/` does: it refuses the start, naming the file. In development that group

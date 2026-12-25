@@ -5,6 +5,16 @@ changes what a working host sees. A **minor** adds, and may break: when it does,
 opens with **Breaking**, says what a host must change, and the README says "since" beside
 the behaviour. Every release is on Clojars as `dev.arkaitz/web-base` and tagged `vX.Y.Z`.
 
+## 0.35.0 — unreleased
+
+- **Breaking: a group of SVGs cannot end in a directory named by eight hexadecimal digits**, as
+  `svg/photos/20261221/` does: it refuses the start, naming the file. In development that group
+  was served at `/wb/svg/photos.20261221.svg`, the very address a release gives `svg/photos/`
+  under a fingerprint, so a test that reads a page's SVGs back took one group for the other and
+  could pass over a drawing the release had left out. **In your app:** rename such a directory —
+  `2026-12-21` — and the keywords that name it. A first-level directory, `svg/20261221/`, and one
+  that holds only directories are not affected.
+
 ## 0.34.1 — 2026-12-23
 
 - **Fixed: a native binary answered `GET /wb/svg` with a listing of its sprites' names.** The

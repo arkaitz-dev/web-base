@@ -1,8 +1,8 @@
 ;; What test/browser/svg-check.mjs saw of the SVG groups svg.clj writes, engine by engine, against
 ;; `clojure -M:svg-probe`. svg_checks_test holds that every check the script declares passed and that
 ;; the files below are the bytes they ran against, so a change to any reds until they run again.
-{:checked "2026-12-20"
- :files {"svg.clj" "f7c1977476db301e4aa55931e145838ac860fd696e92e35e4840d23b2f39af8a"
+{:checked "2026-12-25"
+ :files {"svg.clj" "8e52b4ca17fc515d6c385beec3c3fd2c9c8e598cf19f98eb283d04ae0b6927ea"
          "svg-check.mjs" "0b7341d547533468121f52b50bda6c8b811418643875cd5ec80177b12f2ac866"
          "svg_probe.clj" "7acd1be2f7631c9e07f2ab82afa0d192d2827faba3d9732dfd3b33c757dd6b62"}
  :runs [

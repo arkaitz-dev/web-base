@@ -462,6 +462,34 @@
           (fn [] (let [got (refusal #(svg/groups [{:root "svgfx-f"}]))]
                    (is (str/includes? (str got) cause) (str label ": refused for " (pr-str cause) ", got " (pr-str got))))))))))
 
+(deftest a-group-whose-last-directory-reads-as-a-fingerprint-is-refused
+  ;; Development serves svg/photos/20261221/ at /wb/svg/photos.20261221.svg, which is how a
+  ;; release serves svg/photos/ under a fingerprint. Each file sits alone in a root of its
+  ;; own, so no refusal hides another.
+  (let [read-one (fn [file]
+                   (with-loader [(dir-root {(str "svgfx-h/svg/" file) (doc path)})]
+                     (fn [] (try (update-vals (svg/groups [{:root "svgfx-h"}]) #(set (keys (:symbols %))))
+                                 (catch ExceptionInfo e (ex-message e))))))
+        real     (assets/fingerprint (.getBytes "any bytes" "UTF-8"))]
+    (doseq [[label file digits] [["a date under a group of colours" "photos/20261221/x.svg" "20261221"]
+                                 ["a date under icons" "icons/20261221/x.svg" "20261221"]
+                                 ["letters alone" "photos/deadbeef/x.svg" "deadbeef"]
+                                 ["a third directory" "a/b/0a1b2c3d/x.svg" "0a1b2c3d"]
+                                 ["what a release does put there" (str "photos/" real "/x.svg") real]]]
+      (let [got (read-one file)]
+        (is (and (string? got)
+                 (str/ends-with? got (str "/svgfx-h/svg/" file " is in a directory named by eight hexadecimal digits, " digits
+                                          ", which reads as a release's fingerprint: name it otherwise, 2026-12-21 say")))
+            (str label ": refused naming the file and its directory, got " (pr-str got)))))
+    (doseq [[label file read] [["a first-level directory" "20261221/x.svg" {"20261221" #{"x"}}]
+                               ["one that is not the last" "photos/20261221/farm/x.svg" {"photos.20261221.farm" #{"x"}}]
+                               ["a date with hyphens" "photos/2026-12-21/x.svg" {"photos.2026-12-21" #{"x"}}]
+                               ["seven digits" "photos/2026122/x.svg" {"photos.2026122" #{"x"}}]
+                               ["nine digits" "photos/202612210/x.svg" {"photos.202612210" #{"x"}}]
+                               ["a letter past f" "photos/2026122g/x.svg" {"photos.2026122g" #{"x"}}]
+                               ["the file, not its directory" "photos/20261221.svg" {"photos" #{"20261221"}}]]]
+      (is (= read (read-one file)) (str label ": admitted, since its address has one reading")))))
+
 ;; --- served in development ---------------------------------------------------------------
 
 (defn- app-over

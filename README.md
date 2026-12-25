@@ -25,7 +25,7 @@ clinic's appointment book need this, unchanged? If not, it does not belong here.
 
 ```clojure
 ;; deps.edn — from Clojars
-dev.arkaitz/web-base {:mvn/version "0.34.1"}
+dev.arkaitz/web-base {:mvn/version "0.35.0"}
 
 ;; or straight from git, to track a commit
 dev.arkaitz/web-base {:git/url "https://github.com/arkaitz-dev/web-base"
@@ -986,6 +986,12 @@ it is refused because its group is not served. Every file under `svg/` sits in a
 directory, and each directory and file name is lowercase words joined by single hyphens.
 Anything else under `svg/` refuses the start: a stray file, a name in capitals, a symbolic
 link. Hidden files (`.DS_Store`) are skipped.
+
+One name more is refused, since 0.35.0: a directory inside another, right above its files,
+named by exactly eight hexadecimal digits, as a date is — `svg/photos/20261221/`. Its sprite
+would be `/wb/svg/photos.20261221.svg`, which is also how a release serves `svg/photos/`, a
+fingerprint before the extension, so nothing that reads a page back could tell which of the two
+it draws. Write it `2026-12-21`.
 
 **How they are named.** The directories under `svg/`, joined with dots, are the group; the
 file, without `.svg`, is the name:

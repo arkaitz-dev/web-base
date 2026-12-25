@@ -62,6 +62,10 @@
 
 (def ^:private segment #"[a-z0-9]+(?:-[a-z0-9]+)*")
 
+(def ^:private fingerprint-shape
+  "What a release puts between a group and `.svg`: `assets/fingerprint`'s eight digits."
+  #"[0-9a-f]{8}")
+
 (def ^:private icon-elements
   #{"path" "circle" "ellipse" "rect" "line" "polyline" "polygon" "g"})
 
@@ -134,7 +138,9 @@
 (defn located
   "`[group name]` of the file at `relative` — its path under `svg/`, `icons/lucide/menu.svg`
   — or the refusal naming `where`: every directory a group's segment, the file a name, all
-  lowercase words joined by single hyphens."
+  lowercase words joined by single hyphens, and no group ending in what reads as a
+  fingerprint: `/wb/svg/photos.20261221.svg` would be `svg/photos/20261221/` in development
+  and `svg/photos/` in a release, and a page that says it cannot be read back."
   [where relative]
   (let [parts (str/split relative #"/")
         dirs  (butlast parts)
@@ -144,6 +150,9 @@
       (refuse where "is not in a group: a file under svg/ sits in a directory, which names its group"))
     (when-not (and name (every? #(re-matches segment %) (conj (vec dirs) name)))
       (refuse where (str "is not named a group/name.svg of lowercase words joined by single hyphens: " relative)))
+    (when (and (next dirs) (re-matches fingerprint-shape (last dirs)))
+      (refuse where (str "is in a directory named by eight hexadecimal digits, " (last dirs)
+                         ", which reads as a release's fingerprint: name it otherwise, 2026-12-21 say")))
     [(str/join "." dirs) name]))
 
 (defn- reader ^XMLStreamReader [^bytes bytes]

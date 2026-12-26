@@ -778,6 +778,28 @@
     (is (= [400 "400 203.0.113.9"] ((juxt :status :body) (ask "/api/x;%zz")))
         "behind a proxy, the renderer sees the client's address, as on its 413 — not the proxy's")))
 
+(deftest a-path-that-decodes-to-a-nul-is-the-400-of-one-that-does-not-decode--every-other-escape-reaches-its-route
+  (let [ran (atom [])
+        app (wb/handler (config :routes [["/things/:id" {:get (fn [r] (swap! ran conj (get-in r [:path-params :id])) {:status 200 :body "thing"})}]]
+                                :error-layout (fn [{:keys [content]}] [:main [:p "HOST-LAYOUT"] content])
+                                :sessionless {"/api/" {:handler      (fn [_] (swap! ran conj :api) {:status 200 :headers {} :body "api"})
+                                                       :render-error (fn [datum _] {:status (:status datum) :headers {}
+                                                                                    :body (str "api-error " (:status datum))})}}))
+        ask (fn [uri] (reset! ran [])
+              (let [r (app (assoc (mock/request :get "/") :uri uri))]
+                [(:status r) (clojure.string/includes? (str (:body r)) "HOST-LAYOUT") @ran]))]
+    (is (= [200 false ["a\u0001"]] (ask "/things/a%01")) "witness: the character after NUL reaches the route, decoded")
+    (is (= [200 false ["a%00"]] (ask "/things/a%2500")) "witness: an escaped %00 is three characters, decoded once")
+    (is (= [404 true []] (ask "/nowhere")) "witness: a path no route has is the host's 404")
+    (is (= [200 false [:api]] (ask "/api/x")) "witness: the prefix is the sessionless route's")
+    (is (= 200 (first (ask "/wb/htmx.min.js"))) "witness: the asset is served")
+    (doseq [uri ["/things/a%00b" "/things/%00" "/things/a;x=%00" "/nowhere;%00" "/wb/htmx.min.js;%00"]]
+      (is (= [400 false []] (ask uri))
+          (str uri ": the base's own 400, no route run — a 200 is a route handed the NUL, a 404 one that looked for it")))
+    (is (= [400 "api-error 400"] ((juxt :status :body) (app (assoc (mock/request :get "/") :uri "/api/x;%00"))))
+        "under a sessionless prefix, its own renderer's 400")
+    (is (= [400 false []] (ask "/api/x;%00")) "whose handler never ran")))
+
 (deftest a-session-store-that-throws-on-a-marked-route-logs-a-500-with-the-template-and-the-token-reaches-no-log-line
   (let [broken  (wb/handler (config :routes marked-routes :session {:store (store-that-throws :read)}))
         healthy (wb/handler (config :routes marked-routes))

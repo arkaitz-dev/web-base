@@ -7,7 +7,7 @@
 
     request-id → security headers → proxy (opt-in) → body limit
     → [/wb/ assets → sessionless routes → host static → ] error boundary → session → subject
-    → charset 415 → escape 400 → params → i18n → declared-length 413 → multipart (declared routes only)
+    → charset 415 → escape 400 → params → NUL 400 → i18n → declared-length 413 → multipart (declared routes only)
     → csrf
     → ring-handler
         router, per matched route: error → gate → render → coercion → guard → handler
@@ -29,7 +29,8 @@
   in the session); params sits outside csrf because the token may arrive as a
   form field; the charset 415 sits just outside params, because params decodes the
   body and the query in the charset the request names, and threw on one the JVM lacks
-  or dropped what it could not decode (since 0.32.3, the query since 0.32.4);
+  or dropped what it could not decode (since 0.32.3, the query since 0.32.4); the NUL
+  400 sits just inside params, whose decoding it judges (since 0.37.0);
   i18n sits outside csrf so a refused request's error page speaks
   the negotiated language. Error sits outside gate and render inside the
   router: a predicate or a layout may throw, and a refusal is an error datum.
@@ -495,11 +496,18 @@
   [^String charset]
   (= header-alphabet (String. (.getBytes ^String header-alphabet "US-ASCII") charset)))
 
+(defn- holds-nul?
+  "Whether a NUL character is anywhere in `x`: a string, or Ring's params — every name and
+  value, a repeated field's each, and what a file part says of itself, never its content."
+  [x]
+  (boolean (some #(and (string? %) (str/includes? % "\u0000")) (tree-seq coll? seq x))))
+
 (defn- wrap-multipart
   "Parses the multipart body of a request whose route declared `:wb/multipart`, with its
   limits, into `:multipart-params` and `:params`, where CSRF then reads its token. A file
   too large, too many files, or a body past the route's limit is the host's 413 page,
-  its datum naming the bound under `:wb/limit`; a body
+  its datum naming the bound under `:wb/limit`; a NUL
+  in a field, or in a file's name or type, is the host's 400 page (since 0.37.0); a body
   the client broke off answers as the base's body limit does. Uploaded files live for
   the request: they are deleted once the response is returned, so a handler moves or
   copies what it keeps before answering, and never answers with the file itself."
@@ -509,27 +517,40 @@
                  (when-let [charset (req/character-encoding request)]
                    (when (and (decodable-charset? charset) (not (ascii-compatible? charset)))
                      (error/throw! {:status 415})))
-                 (try {::parsed (multipart/multipart-params-request
-                                 (dissoc request ::spec ::created)
-                                 (assoc (select-keys spec [:max-file-size])
-                                        :store (request-store created (:max-files spec))))}
-                      ;; A part past its size or anything the parser cannot read
-                      ;; (FileUploadException), and the store's own count, thrown as
-                      ;; ex-info. The body's own failures, read through this parse, keep
-                      ;; their status.
-                      (catch FileUploadException e (too-large! e))
-                      (catch clojure.lang.ExceptionInfo e (too-large! e))
-                      ;; Part headers that do not decode back to their line ends — a byte a
-                      ;; multibyte charset (EUC-JP, Big5-HKSCS) reads together with the CR —
-                      ;; are a body the parser cannot read, as a malformed one is (measured
-                      ;; 2026-12-18; it was a 500).
-                      (catch IllegalStateException e (too-large! e))
-                      ;; A field decoded in a charset the JVM does not have — the
-                      ;; header's, a part's own, or an html5 `_charset_` — is the
-                      ;; client's 415, not a 500 (measured 2026-12-18).
-                      (catch java.io.UnsupportedEncodingException _ (error/throw! {:status 415}))
-                      (catch java.nio.charset.UnsupportedCharsetException _ (error/throw! {:status 415}))
-                      (catch java.nio.charset.IllegalCharsetNameException _ (error/throw! {:status 415})))))]
+                 (let [parsed
+                       (try (multipart/multipart-params-request
+                             (dissoc request ::spec ::created)
+                             (assoc (select-keys spec [:max-file-size])
+                                    :store (request-store created (:max-files spec))))
+                            ;; A part past its size or anything the parser cannot read
+                            ;; (FileUploadException), and the store's own count, thrown as
+                            ;; ex-info. The body's own failures, read through this parse, keep
+                            ;; their status.
+                            (catch FileUploadException e (too-large! e))
+                            (catch clojure.lang.ExceptionInfo e (too-large! e))
+                            ;; Part headers that do not decode back to their line ends — a byte a
+                            ;; multibyte charset (EUC-JP, Big5-HKSCS) reads together with the CR —
+                            ;; are a body the parser cannot read, as a malformed one is (measured
+                            ;; 2026-12-18; it was a 500).
+                            (catch IllegalStateException e (too-large! e))
+                            ;; A field decoded in a charset the JVM does not have — the
+                            ;; header's, a part's own, or an html5 `_charset_` — is the
+                            ;; client's 415, not a 500 (measured 2026-12-18).
+                            (catch java.io.UnsupportedEncodingException _ (error/throw! {:status 415}))
+                            (catch java.nio.charset.UnsupportedCharsetException _ (error/throw! {:status 415}))
+                            (catch java.nio.charset.IllegalCharsetNameException _ (error/throw! {:status 415}))
+                            ;; The parser refuses a file name no path can hold, and threw it as
+                            ;; a 500 (measured 2026-12-26, commons-fileupload2 through ring-core
+                            ;; 1.15.5). One with a NUL, or with half of a surrogate pair, is no
+                            ;; file's anywhere: the client's 400. Any other is a name this
+                            ;; server's locale cannot write, its own fault, and stays its 500.
+                            (catch java.nio.file.InvalidPathException e
+                              (if (or (holds-nul? (.getInput e))
+                                      (not (.canEncode (.newEncoder java.nio.charset.StandardCharsets/UTF_8) (.getInput e))))
+                                (error/throw! {:status 400})
+                                (throw e))))]
+                   (when (holds-nul? (:multipart-params parsed)) (error/throw! {:status 400}))
+                   {::parsed parsed})))]
     (fn [request]
       (if-let [spec (spec-for request)]
         (let [created (atom [])]
@@ -715,14 +736,15 @@
 
 (defn- refusing-undecodable
   "`handler`, answering 400 through `render` for a path the router and the resource
-  handlers could not decode: an escape not followed by two hex digits. Jetty
+  handlers could not decode — an escape not followed by two hex digits — or that decodes
+  to one with a NUL character (since 0.37.0), which no host can look up in PostgreSQL. Jetty
   refuses most of them before any handler runs, but not one after a `;`, so without this
   `/me;x=%zz` threw at the adapter (measured 2026-12-08, Jetty 12.1.8, every URI
   compliance). Decoded with the function that would have thrown, so the two cannot
   disagree."
   [handler render]
   (fn [request]
-    (if (try (impl/url-decode (:uri request)) true
+    (if (try (not (holds-nul? (impl/url-decode (:uri request))))
              (catch IllegalArgumentException _ false))
       (handler request)
       (render {:status 400} request))))
@@ -779,6 +801,18 @@
               (refuse)
               (handler (assoc request :body (java.io.ByteArrayInputStream. body)))))
           (handler request))))))
+
+(defn- refusing-nul
+  "`handler`, answering 400 through `render` for a query string or an urlencoded body with
+  a NUL character in a name or a value. PostgreSQL stores none in any text, so one that
+  reached a statement was a 500 in every host, sent by anyone (measured 2026-12-26).
+  Judged on what Ring decoded, so in the charset it decoded it in, and on both maps apart:
+  in `:params` a query field hides the form's (since 0.37.0)."
+  [handler render]
+  (fn [request]
+    (if (holds-nul? [(:query-params request) (:form-params request)])
+      (render {:status 400} request)
+      (handler request))))
 
 (def ^:private sprite-logical
   "The path a group's sprite is served at, before any fingerprint: `/wb/svg/<group>.svg`."
@@ -1110,6 +1144,8 @@
         ;; locale, and nothing that would read it or judge it runs (since 0.23.0).
         (security/wrap-declared-over render-error)
         (cond-> i18n (i18n/wrap i18n))
+        ;; Just inside the params it judges, so nothing after it reads a param with a NUL.
+        (refusing-nul bare-error)
         params/wrap-params
         ;; Inside the charset's 415, which makes sure the body's charset can be read here.
         (refusing-malformed-escapes bare-error)

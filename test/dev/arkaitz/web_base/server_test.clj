@@ -768,3 +768,26 @@
       (is (= ["HTTP/1.1 400 Bad Request" true "400" []] (wire "/f" :method "POST" :extra (form "a=%zz&b=x")))
           "a malformed escape in a form body: the base's 400, no route run — a 200 with {\"b\" \"x\"} is Ring's silent drop")
       (finally (server/stop handle)))))
+
+(deftest through-a-real-jetty-a-nul-in-a-path-parameter-the-query-or-a-form-is-the-bases-400--no-route-runs
+  ;; Jetty 12.1.8 refuses %00 in a path segment itself, but forwards one after a `;`, which
+  ;; reached the route as a parameter with a NUL in it (measured 2026-12-26).
+  (let [seen   (atom [])
+        record (fn [r] (swap! seen conj [(:path-params r) (:params r)]) {:status 200 :body "ok"})
+        app    (wb/handler {:routes  [["/users/:id" {:get record :post record}]]
+                            :session {:key KEY :cookie-attrs {:secure false}} :csrf false})
+        taken  (fn [] (let [v @seen] (reset! seen []) v))
+        handle (server/start app {:port 0})
+        wire   (fn [path & options]
+                 (let [{:keys [status-line headers body]} (apply raw-exchange (:port handle) path options)]
+                   [status-line (boolean (re-matches id-pattern (get headers "x-request-id" ""))) body (taken)]))
+        form   (fn [body] [:method "POST" :extra (str "Content-Type: application/x-www-form-urlencoded\r\nContent-Length: " (count body) "\r\n\r\n" body)])]
+    (try
+      (is (= ["HTTP/1.1 200 OK" true "ok" [[{:id "1;x=\u0001"} {"a" "\u0001"}]]] (wire "/users/1;x=%01?a=%01"))
+          "witness: the character after NUL reaches the route through Jetty, in the path and in the query")
+      (is (= ["HTTP/1.1 200 OK" true "ok" [[{:id "1"} {"a" "\u0001"}]]] (apply wire "/users/1" (form "a=%01"))) "witness: and in a form")
+      (doseq [[path options] [["/users/1;x=%00" nil] ["/users/1;%00" nil] ["/users/1?a=%00" nil] ["/users/1" (form "a=%00")]]]
+        (is (= ["HTTP/1.1 400 Bad Request" true "400" []] (apply wire path options))
+            (str path " " (last options) ": the base's 400 with its request id, no route run — a 400 without the id is"
+                 " Jetty's, so this row no longer reaches the base")))
+      (finally (server/stop handle)))))

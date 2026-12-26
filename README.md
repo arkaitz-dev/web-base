@@ -25,7 +25,7 @@ clinic's appointment book need this, unchanged? If not, it does not belong here.
 
 ```clojure
 ;; deps.edn — from Clojars
-dev.arkaitz/web-base {:mvn/version "0.36.0"}
+dev.arkaitz/web-base {:mvn/version "0.37.0"}
 
 ;; or straight from git, to track a commit
 dev.arkaitz/web-base {:git/url "https://github.com/arkaitz-dev/web-base"
@@ -363,8 +363,8 @@ It is the product, so it is written down, outermost first:
 
 ```
 request-id → security headers → proxy (opt-in) → body limit → [assets, sessionless]
-→ error boundary → session → subject → charset 415 → escape 400 → params → i18n
-→ declared-length 413 → multipart (declared routes) → csrf
+→ error boundary → session → subject → charset 415 → escape 400 → params → NUL 400
+→ i18n → declared-length 413 → multipart (declared routes) → csrf
 → router: error → gate → render → coercion → handler
 ```
 
@@ -961,6 +961,18 @@ every pair holding one, in any charset, without an error, and ran the route on t
 in the charset Ring reads it in, bounded by the body limit, and handed on whole; a JSON or
 multipart body, an asset or a `:sessionless` path is never judged.
 
+A NUL character — `%00` — is a 400 too (since 0.37.0). PostgreSQL stores none in any text, so
+one in a form was a 500 in every application, sent by anyone, and SQLite stored it. In a name
+or a value of the query or of an urlencoded body it is the base's own page, judged on what
+Ring decoded, whatever the charset; in a declared multipart body — a field's name or value, a
+file's name or type, never its content (a part with no file name is a field) — it is your `:error-layout`'s page, as its 413 is; in
+the path, wherever it leads, it is the 400 of a path that does not decode. No other control
+character is refused: a tab and a line break belong in a text, and the rest is yours to judge.
+**What you read yourself is yours to check**: a JSON body, where it is written `\u0000`, and
+the query and body of a `:sessionless` route, and a cookie of your own, which is not refused
+because a browser holding one could not get past the 400. Refuse it, or read it as absent,
+before it reaches a statement.
+
 **Behind a proxy** (since 0.10.0, replacing `:proxy?`, which is refused by name):
 `:security {:proxy-hops n}` says how many proxies you run in front, each APPENDING the
 address it saw to `X-Forwarded-For` — nginx's `$proxy_add_x_forwarded_for`, AWS's load
@@ -1292,6 +1304,8 @@ What every API host otherwise finds out by a bug (helpdesk's, measured):
   stack — catch `StackOverflowError` there too, and answer 400: it is the body's fault.
 - A field is one string or nothing: `wb/param` is for forms; for a query string read
   without params middleware, refuse a repeated or undecodable value rather than drop it.
+- Refuse a NUL character in any field, a JSON body's `\u0000` included: PostgreSQL stores
+  none, and the base's own 400 for one never sees a sessionless route.
 - Test it with `(testing/call handler :post "/api/x" {:headers {"authorization" "Bearer …"}
   :body "{…}"})` (since 0.17.0): one request as a program sends it — no cookie, no CSRF
   token — which `visit`, a browser, refuses to send. `:chunked? true` sends no length.

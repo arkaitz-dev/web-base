@@ -3,7 +3,9 @@
   Until 0.32.3 Ring's params and multipart decoding threw on one, and the base answered
   its own 500 and logged the stack at ERROR (measured 2026-12-18, ring-core 1.15.5). And
   an escape Ring cannot decode is the client's 400: until 0.32.4 Ring dropped its pair in
-  silence and ran the route on the rest (measured 2026-12-19, ring-codec 1.3.0).
+  silence and ran the route on the rest (measured 2026-12-19, ring-codec 1.3.0). And a NUL
+  character is a 400 since 0.37.0: PostgreSQL stores none in a text, so one that reached a
+  statement was a 500 in every host (measured 2026-12-26).
   Every row is one request through the assembled handler, observed as its status, its
   body, which route ran, what the host's error layout was handed, and the WHOLE log."
   (:require [clojure.string :as str]
@@ -295,7 +297,7 @@
     (doseq [[label r expected]
             [["a lone UTF-8 lead byte, in the query" (get-q "a=%C3") (served "GET" "/f" {"a" "\uFFFD"} nil)]
              ["a lone UTF-8 lead byte, in the body" (post "a=%C3") (served "POST" "/f" {"a" "\uFFFD"} "")]
-             ["bytes that are no UTF-8, and a NUL" (post "a=%FF&b=%00+c") (served "POST" "/f" {"a" "\uFFFD" "b" "\u0000 c"} "")]
+             ["bytes that are no UTF-8, and a control character" (post "a=%FF&b=%01+c") (served "POST" "/f" {"a" "\uFFFD" "b" "\u0001 c"} "")]
              ["an escaped percent" (get-q "a=%25zz") (served "GET" "/f" {"a" "%zz"} nil)]
              ["lower-case hex digits" (get-q "a=%e9&b=%4a") (served "GET" "/f" {"a" "\uFFFD" "b" "J"} nil)]
              ["an ISO-8859-1 body: an escape and a raw byte" (request :post "/f" (str U "; charset=ISO-8859-1") "a=%E9&b=\u00e9&c=1")
@@ -369,3 +371,151 @@
       (is (= [413 (page 413 (frag 413)) [] ::never (access "POST /f 413 <n>ms")]
              (see (raw :post "/f" U (.getBytes long-body "ISO-8859-1") :length? false)))
           "a body past the limit with no Content-Length: the 413 the limit throws from the guard's read, answered by the outer boundary with only the access line — a 500 or an ERROR means the read swallowed or rewrapped the limit's datum"))))
+
+(deftest a-nul-in-a-name-or-a-value-of-the-query-or-of-an-urlencoded-body-is-the-bases-bare-400--no-route-runs--and-nothing-but-a-decoded-nul-is-refused
+  (let [ran  (atom []) seen (atom ::never) asked (atom [])
+        echo (fn [k] (fn [r] (swap! ran conj k)
+                       {:status 200 :body (pr-str [(into (sorted-map) (:params r)) (some-> (:body r) slurp)])}))
+        app  (wb/handler {:routes         [["/f" {:get (echo :f) :post (echo :f)}]
+                                           ["/m" {:wb/multipart {:max-file-size 12} :post (echo :m)}]
+                                           ["/boom" {:get (fn [_] (throw (IllegalStateException. "x")))}]]
+                          :session        {:key KEY}
+                          :csrf           false
+                          :max-body-bytes 64
+                          :error-layout   (fn [{:keys [content error]}] (reset! seen error) [:main "HOST" content])
+                          :i18n           {:dict {:en {:hi "Hello"}} :default-locale :en
+                                            :locale-fn (fn [r] (swap! asked conj (:params r)) nil)}
+                          :sessionless    {"/sl" (fn [_] (swap! ran conj :sl) {:status 200 :headers {} :body "sl"})}})
+        see    (partial observe app ran seen)
+        served (fn [method params body]
+                 [200 (pr-str [params body]) [:f] ::never (access (str method " /f 200 <n>ms"))])
+        bare   (fn [status method path] [status (page status (frag status)) [] ::never (access (str method " " path " " status " <n>ms"))])
+        get-q  (fn [query] (with-query (request :get "/f" nil nil) query))
+        post   (fn [body] (request :post "/f" U body))
+        wide   (fn [s] (raw :post "/f" (str U "; charset=UTF-16BE") (utf-16be s)))
+        long-body (str "a=%00" (apply str (repeat 100 "x")))]
+    (let [[status _ _ _ log] (see (mock/request :get "/boom"))]
+      (is (= [500 [[:error "java.lang.IllegalStateException"] [:info nil]]] [status (mapv #(subvec % 0 2) log)])
+          "witness: the log capture is live and records an ERROR — so 'no ERROR' below is not vacuous"))
+    ;; Served rows first: each is a refused row's twin, one character away from it, or a
+    ;; NUL that is not a decoded parameter's. A 400 here means something wider is judged.
+    (doseq [[label r expected]
+            [["the character after NUL, a tab and a line break, in the query" (get-q "a%01=%01%09%0A&a=1") (served "GET" {"a" "1" "a\u0001" "\u0001\t\n"} nil)]
+             ["the same in a form" (post "a%01=%01%09%0A&a=1") (served "POST" {"a" "1" "a\u0001" "\u0001\t\n"} "")]
+             ["an escaped %00, which decodes to three characters" (get-q "a=%2500") (served "GET" {"a" "%00"} nil)]
+             ["a UTF-16BE body, NULs in its bytes and none in its text" (wide "a=1&b=x") (served "POST" {"a" "1" "b" "x"} "")]
+             ["a UTF-16BE body whose %00 is half of an A" (wide "a=%00%41") (served "POST" {"a" "A"} "")]
+             ["a query decoded as UTF-16BE, whose %00 is half of an A" (with-query (request :get "/f" (str U "; charset=UTF-16BE") nil) "a=%00%41")
+              (served "GET" {"a" "A"} nil)]
+             ["a JSON body, which its route reads" (request :post "/f" "application/json" "{\"a\":\"\u0000\"}")
+              (served "POST" {} "{\"a\":\"\u0000\"}")]
+             ["a sessionless route's query" (with-query (request :get "/sl" nil nil) "a=%00") [200 "sl" [:sl] ::never (access "GET /sl 200 <n>ms")]]
+             ["a sessionless route's form" (request :post "/sl" U "a=%00") [200 "sl" [:sl] ::never (access "POST /sl 200 <n>ms")]]]]
+      (is (= expected (see r)) (str label ": served as sent")))
+    (is (= 200 (first (see (with-query (request :get "/wb/htmx.min.js" nil nil) "a=%00")))) "a base asset's query: never read, never refused")
+    (doseq [[label r method path]
+            [["a value, in the query" (get-q "a=%00") "GET" "/f"]
+             ["a name, in the query" (get-q "%00=1") "GET" "/f"]
+             ["mid-value, in the query" (get-q "b=1&a=x%00y") "GET" "/f"]
+             ["a repeated field's second value, in the query" (get-q "a=1&a=%00") "GET" "/f"]
+             ["a repeated field's first value, in the query" (get-q "a=%00&a=1") "GET" "/f"]
+             ["a value, in a form" (post "a=%00") "POST" "/f"]
+             ["a name, in a form" (post "x%00=1") "POST" "/f"]
+             ["a repeated field's second value, in a form" (post "a=1&a=%00") "POST" "/f"]
+             ["a raw NUL byte, in a form" (post "a=x\u0000y") "POST" "/f"]
+             ["a UTF-16BE form" (wide "a=%00%00") "POST" "/f"]
+             ;; Ring's :params shows a route the query's value under a name both carry.
+             ["a form's value the query hides" (with-query (post "a=%00") "a=1") "POST" "/f"]
+             ["a query's value beside the form's" (with-query (post "a=1") "a=%00") "POST" "/f"]
+             ["a query beside a JSON body" (with-query (request :post "/f" "application/json" "{}") "a=%00") "POST" "/f"]
+             ["a query beside a declared multipart body" (with-query (request :post "/m" MP (multipart [["a" "1"]])) "a=%00") "POST" "/m"]
+             ["a query beside a body past the limit" (with-query (post long-body) "a=%00") "POST" "/f"]]]
+      (is (= (bare 400 method path) (see r))
+          (str label ": the base's bare 400, no route run, only the access line. A 200 shows the NUL reaching the route"
+               " (the guard absent, or blind to this place); HOST or a datum in `seen` means the host's renderer")))
+    ;; The host's own code that reads the params before any route does.
+    (reset! asked [])
+    (see (get-q "a=%01"))
+    (is (= [{"a" "\u0001"}] @asked) "witness: the host's :locale-fn is asked, and reads the params")
+    (see (get-q "a=%00"))
+    (is (= [{"a" "\u0001"}] @asked) "and is not asked with a NUL in them: a second entry means the refusal comes after it")
+    (doseq [[label r method] [["a form" (request :post "/f" (str U "; charset=nope-zz") "a=%00") "POST"]
+                              ["a query" (with-query (request :get "/f" (str U "; charset=nope-zz") nil) "a=%00") "GET"]]]
+      (is (= (bare 415 method "/f") (see r)) (str label " in an unknown charset: the 415, decided before anything is decoded")))
+    (is (= [413 (str "<!DOCTYPE html>\n<main>HOST" (frag 413) "</main>") [] {:status 413 :wb/limit :body} (access "POST /f 413 <n>ms")]
+           (see (post long-body)))
+        "a body declared past the limit: the host's 413 as before, its text never read")))
+
+(defn- parts
+  "A multipart body over boundary B, each part its header lines after `form-data; ` and its
+  content, written as given: for a header no helper would let a test write."
+  [& heads-and-contents]
+  (str (str/join (for [[head content] (partition 2 heads-and-contents)]
+                   (str "--B\r\nContent-Disposition: form-data; " head "\r\n\r\n" content "\r\n")))
+       "--B--\r\n"))
+
+(deftest a-nul-in-a-declared-multipart-bodys-field-or-in-a-files-name-or-type-is-the-hosts-400--its-files-deleted--and-a-files-content-is-never-judged
+  (let [ran      (atom []) seen (atom ::never) created (atom nil)
+        original @#'wb/request-store
+        app-with (fn [csrf?]
+                   (wb/handler {:routes       [["/m" {:wb/multipart {:max-file-size 12}
+                                                      :post (fn [r] (swap! ran conj :m)
+                                                              {:status 200 :body (pr-str (update-vals (:multipart-params r)
+                                                                                                      #(if (map? %) (dissoc % :tempfile) %)))})}]
+                                                ["/nm" {:post (fn [r] (swap! ran conj :nm) {:status 200 :body (pr-str (:params r))})}]]
+                                :session      {:key KEY}
+                                :csrf         csrf?
+                                :i18n         {:dict {:en {:hi "Hello"} :es {:hi "Hola"}} :default-locale :en :locales [:en :es]}
+                                :error-layout (fn [{:keys [content request error]}]
+                                                (reset! seen error)
+                                                [:main [:h1 ((:wb/tr request) [:hi])] content])}))
+        app      (app-with false)
+        send     (fn [app path ct body] (observe app ran seen (request :post path ct body :language "es")))
+        host     (fn [status] [status (str "<!DOCTYPE html>\n<main><h1>Hola</h1>" (frag status) "</main>") [] {:status status}
+                               (access (str "POST /m " status " <n>ms"))])
+        ok       (fn [params] [200 (pr-str params) [:m] ::never (access "POST /m 200 <n>ms")])]
+    (with-redefs-fn {#'wb/request-store (fn [files max-files] (reset! created files) (original files max-files))}
+      (fn []
+        (is (= (ok {"a" "%00" "b" "\u0001"}) (send app "/m" MP (parts "name=\"a\"" "%00" "name=\"b\"" "\u0001")))
+            "witness: the same route and shape is served, a part's text not percent-decoded, another control character kept")
+        (is (= (ok {"f" {:filename "a.txt" :content-type "text/plain" :size 3}})
+               (send app "/m" MP (parts "name=\"f\"; filename=\"a.txt\"\r\nContent-Type: text/plain" "\u0000\u0000\u0000")))
+            "a file whose content is NULs, as any binary's may be: served, its content never judged")
+        (is (= [200 "{}" [:nm]] (subvec (send app "/nm" MP (parts "name=\"a\"" "\u0000")) 0 3))
+            "a route that declared no :wb/multipart parses nothing, so nothing is refused")
+        (doseq [[label body]
+                [["a field's value" (parts "name=\"a\"" "x\u0000y")]
+                 ["a field's name" (parts "name=\"a\u0000b\"" "x")]
+                 ["a repeated field's second value" (parts "name=\"a\"" "1" "name=\"a\"" "\u0000")]
+                 ["a file's type" (parts "name=\"f\"; filename=\"a.txt\"\r\nContent-Type: text/\u0000plain" "x")]
+                 ["the type of one of two files under a name" (parts "name=\"f\"; filename=\"a.txt\"" "x"
+                                                                     "name=\"f\"; filename=\"b.txt\"\r\nContent-Type: text/\u0000plain" "x")]
+                 ;; The parser throws on these itself, whatever the check after it does.
+                 ["a file's name" (parts "name=\"f\"; filename=\"a\u0000.txt\"" "x")]
+                 ["a file's name, percent-encoded as RFC 5987 has it" (parts "name=\"f\"; filename*=UTF-8''a%00.txt" "x")]
+                 ["a file's name, encoded as RFC 2047 has it" (parts "name=\"f\"; filename=\"=?UTF-8?Q?a=00b?=\"" "x")]
+                 ;; Half of a surrogate pair, which UTF-32 decodes to and no path can hold.
+                 ["a file's name that is no text, without a NUL" (parts "name=\"f\"; filename*=UTF-32BE''%00%00%D8%00" "x")]]]
+          (is (= (host 400) (send app "/m" MP body))
+              (str label ": the host's 400 page in Spanish, datum exactly {:status 400}, the route not run. A 500 with an"
+                   " InvalidPathException is the parser's own refusal uncaught; a 413 means it was folded into the size"
+                   " refusal; a 200 shows the NUL reaching the route; a page without 'Hola' is the bare one")))
+        (is (= (host 400) (send app "/m" MP (parts "name=\"f\"; filename=\"a.txt\"" "x" "name=\"a\"" "\u0000")))
+            "a whole file, then a field with a NUL: the 400")
+        (is (= [false] (mapv #(.exists ^java.io.File %) @@created)) "and the one file written before the refusal is gone")
+        (is (= (host 413) (send app "/m" MP (parts "name=\"a\"" "\u0000 longer than twelve bytes")))
+            "a field past the size, a NUL in it: the parser's 413, which comes first")
+        (is (= (host 415) (send app "/m" MP (parts "name=\"a\"\r\nContent-Type: text/plain; charset=nope-zz" "\u0000")))
+            "a part in an unknown charset, a NUL in it: the 415, since it was never decoded")
+        (is (= 403 (first (send (app-with true) "/m" MP (parts "name=\"a\"" "x")))) "witness: with CSRF on, this request is a 403")
+        (is (= (host 400) (send (app-with true) "/m" MP (parts "name=\"a\"" "\u0000")))
+            "with CSRF on: the 400, since the token would be read from what is refused")))
+    ;; Under a locale that cannot write a name the parser throws on it too, whatever the
+    ;; client sent: the server's fault, never a 400. This JVM's writes every one, so the
+    ;; exception it would throw is thrown here.
+    (with-redefs-fn {#'wb/request-store (fn [_ _] (throw (java.nio.file.InvalidPathException. "caf\u00e9" "Malformed input")))}
+      (fn []
+        (let [[status _ ran* seen* log] (send app "/m" MP (parts "name=\"a\"" "x"))]
+          (is (= [500 [] {:status 500} [[:error "java.nio.file.InvalidPathException"] [:info nil]]]
+                 [status ran* seen* (mapv #(subvec % 0 2) log)])
+              "a name refused for another reason than a NUL stays the server's 500, its exception logged"))))))

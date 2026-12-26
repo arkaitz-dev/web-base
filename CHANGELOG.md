@@ -5,6 +5,19 @@ changes what a working host sees. A **minor** adds, and may break: when it does,
 opens with **Breaking**, says what a host must change, and the README says "since" beside
 the behaviour. Every release is on Clojars as `dev.arkaitz/web-base` and tagged `vX.Y.Z`.
 
+## 0.37.0 — unreleased
+
+- **Breaking: a request holding a NUL character is a 400.** PostgreSQL stores none in any text,
+  so one in a form reached the statement and was a 500, logged at ERROR, in every application,
+  sent by anyone and without signing in; SQLite stored it. Refused in a name or a value of the
+  query string or of an urlencoded body, in a declared multipart body's fields and in a file's
+  name or type, and in the path. A file's content is never judged, nor any other control
+  character, nor what your application reads itself: a JSON body, a `:sessionless` route's
+  query and body, a cookie. **In your app:** nothing in a form; where you parse a body or read a
+  cookie yourself, refuse a NUL before it reaches the database.
+- **Fixed: a file whose name held a NUL, or half of a surrogate pair, was a 500** on any
+  database: the multipart parser threw on the name before the route ran. It is the 400 above.
+
 ## 0.36.0 — 2026-12-26
 
 - **Breaking: an application with a route that takes files (`:wb/multipart`) refuses to start

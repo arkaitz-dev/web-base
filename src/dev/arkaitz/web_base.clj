@@ -421,6 +421,30 @@
       (when-let [spec (get-in (r/match-by-path router (:uri request)) [:data :wb/multipart])]
         (update spec :max-body-bytes #(or % (+ (:max-file-size spec) default-limit)))))))
 
+(defn- upload-file!
+  "A new file, empty, in the JVM's temporary directory: where an upload is written."
+  ^File []
+  (File/createTempFile "wb-upload-" nil))
+
+(defn- check-uploads-writable!
+  "Refuses, when a route takes files, a temporary directory they could not be written to: it
+  makes a file as an upload does, and writes a byte, since a full disk still makes empty
+  ones. Without this the start and `/health` say nothing, and the first person to send a
+  file is answered a 500."
+  [router]
+  (when-let [path (some (fn [[path data]] (when (:wb/multipart data) path)) (r/routes router))]
+    (let [refuse! (fn [^Exception e]
+                    (throw (ex-info (str "web-base: route " path " takes files (:wb/multipart) and the temporary directory, "
+                                         (System/getProperty "java.io.tmpdir") ", cannot be written: " (ex-message e)
+                                         ". Give the process one it can write, or name another with -Djava.io.tmpdir=<dir>")
+                                    {:config-key [:routes path :wb/multipart]} e)))]
+      (try
+        (let [file (upload-file!)]
+          (try (with-open [out (io/output-stream file)] (.write out 0))
+               (finally (.delete file))))
+        (catch java.io.IOException e (refuse! e))
+        (catch SecurityException e (refuse! e))))))
+
 (defn- request-store
   "A multipart store writing each file to a temporary file of its own, noted in
   `created` so the request can delete it when it ends. Ring's own store keeps them for
@@ -440,7 +464,7 @@
         (do
           (when (and max-files (< max-files (vswap! files inc)))
             (throw (ex-info "web-base: more files than the route's :max-files" {:type ::too-many-files :max-files max-files})))
-          (let [file (File/createTempFile "wb-upload-" nil)]
+          (let [file (upload-file!)]
             (swap! created conj file)
             (io/copy (:stream item) file)
             (-> (select-keys item [:filename :content-type])
@@ -1075,6 +1099,7 @@
           ;; What answers before any route: a sessionless path's own renderer, else the
           ;; base's bare page.
           early-error   (sessionless-renderer sessionless bare-error)]
+    (check-uploads-writable! router)
     ;; The router rides on the handler's metadata, where `reitit.ring/get-router` and
     ;; `path-for` look: every wrapper below is a new function, which would lose it.
     (-> (ring/ring-handler router (error/default-handler render-error))

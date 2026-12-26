@@ -25,7 +25,7 @@ clinic's appointment book need this, unchanged? If not, it does not belong here.
 
 ```clojure
 ;; deps.edn — from Clojars
-dev.arkaitz/web-base {:mvn/version "0.35.0"}
+dev.arkaitz/web-base {:mvn/version "0.36.0"}
 
 ;; or straight from git, to track a commit
 dev.arkaitz/web-base {:git/url "https://github.com/arkaitz-dev/web-base"
@@ -606,6 +606,12 @@ request, since the token is one of its fields:
 ["/avatar" {:wb/multipart {:max-file-size 1048576 :max-files 1}
             :post (fn [request] (if-let [{:keys [filename size tempfile]} (wb/upload request "photo")] … (refuse …)))}]
 ```
+
+The files go to the JVM's temporary directory, so an application with such a route refuses
+to start where that directory cannot be written (since 0.36.0), naming the route, the
+directory and the reason: a `scratch` image with no `/tmp`, a read-only container, a full
+disk. Give the process one it can write, or name another with `-Djava.io.tmpdir=<dir>`. It
+is asked once, at the start; one that stops being writable later is still a 500 then.
 
 `wb/uploads` (since 0.17.0) answers the field's files as `{:filename :content-type
 :tempfile :size}`, one or several alike, and `wb/upload` (since 0.22.0) the one file of a

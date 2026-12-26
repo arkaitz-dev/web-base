@@ -5,6 +5,16 @@ changes what a working host sees. A **minor** adds, and may break: when it does,
 opens with **Breaking**, says what a host must change, and the README says "since" beside
 the behaviour. Every release is on Clojars as `dev.arkaitz/web-base` and tagged `vX.Y.Z`.
 
+## 0.36.0 — unreleased
+
+- **Breaking: an application with a route that takes files (`:wb/multipart`) refuses to start
+  when the JVM's temporary directory cannot be written**, naming the route, the directory and
+  the reason. A `scratch` image with no `/tmp`, a read-only container or a full disk started,
+  answered `/health`, and gave a 500 to the first person who sent a file. **In your app:**
+  nothing where uploads work. Where it refuses, give the process a directory it can write
+  (`--tmpfs /tmp` on a container), or name another with `-Djava.io.tmpdir=<dir>`. One with no
+  such route is never asked.
+
 ## 0.35.0 — 2026-12-25
 
 - **Breaking: a group of SVGs cannot end in a directory named by eight hexadecimal digits**, as

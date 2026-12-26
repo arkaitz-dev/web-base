@@ -611,7 +611,10 @@ The files go to the JVM's temporary directory, so an application with such a rou
 to start where that directory cannot be written (since 0.36.0), naming the route, the
 directory and the reason: a `scratch` image with no `/tmp`, a read-only container, a full
 disk. Give the process one it can write, or name another with `-Djava.io.tmpdir=<dir>`. It
-is asked once, at the start; one that stops being writable later is still a 500 then.
+is asked once, at the start; one that stops being writable later is still a 500 then. Give
+the process a UTF-8 locale too (`LANG=C.UTF-8`): on Linux with none, the JVM cannot write
+`café.txt` and the multipart parser throws on that name, a 500 (measured 2026-12-26). The
+`eclipse-temurin` images set one, and a native image keeps the one it was built under.
 
 `wb/uploads` (since 0.17.0) answers the field's files as `{:filename :content-type
 :tempfile :size}`, one or several alike, and `wb/upload` (since 0.22.0) the one file of a
